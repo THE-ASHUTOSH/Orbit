@@ -495,10 +495,13 @@ function Workspace({
 
   const activeTab = state?.tabs.find((t) => t.tabId === activeTabId) ?? null;
   const permission = activeTabId ? permissions[activeTabId] : null;
+  // The live role, not the one from sign-in: an admin can change it meanwhile.
+  const role =
+    state?.users.find((u) => u.userId === self.userId)?.role ?? self.role;
   const canControl =
-    self.role !== "viewer" &&
+    role !== "viewer" &&
     (permission === "control" || permission === "admin");
-  const canCreate = self.role !== "viewer";
+  const canCreate = role !== "viewer";
 
   const navigate = (url: string) => {
     if (activeTabId)
@@ -740,10 +743,11 @@ function Workspace({
         tab={activeTab}
         canControl={canControl}
         bookmarked={bookmarked}
+        canBookmark={canCreate}
         onToggleBookmark={toggleBookmark}
         ownerName={
           // Only worth offering when asking could actually change something.
-          !canControl && ownerOf(activeTab) && self.role !== "viewer"
+          !canControl && ownerOf(activeTab) && role !== "viewer"
             ? nameOfUser(activeTab!.ownerId!)
             : null
         }
@@ -774,7 +778,7 @@ function Workspace({
               refreshDownloads();
             }}
             canInspect={
-              self.role === "admin" && (state?.features.devtools ?? false)
+              role === "admin" && (state?.features.devtools ?? false)
             }
             onInspect={() => {
               if (!activeTabId) return;
@@ -787,7 +791,7 @@ function Workspace({
                   setToast("DevTools is not enabled on this server."),
                 );
             }}
-            isAdmin={self.role === "admin"}
+            isAdmin={role === "admin"}
             onOpenAdmin={() => setShowAdmin(true)}
             theme={theme}
             onCycleTheme={cycleTheme}
@@ -912,6 +916,7 @@ function Workspace({
         {showBookmarks && (
           <BookmarksPanel
             bookmarks={bookmarks}
+            canRemove={canCreate}
             onClose={() => setShowBookmarks(false)}
             onOpen={(url) => {
               navigate(url);
@@ -940,7 +945,7 @@ function Workspace({
                 .then((r) => setHistory(r.history))
                 .catch(() => {})
             }
-            canClear={self.role === "admin"}
+            canClear={role === "admin"}
             onClear={() =>
               void api
                 .clearHistory()
@@ -971,7 +976,7 @@ function Workspace({
         {showExtensions && (
           <ExtensionsPanel
             canOpen={canCreate}
-            isAdmin={self.role === "admin"}
+            isAdmin={role === "admin"}
             onClose={() => setShowExtensions(false)}
             onManage={() => {
               setShowExtensions(false);
@@ -984,6 +989,7 @@ function Workspace({
         {showDownloads && (
           <Downloads
             files={downloads}
+            canDelete={canCreate}
             onClose={() => setShowDownloads(false)}
             onRefresh={refreshDownloads}
             onDelete={(name) =>

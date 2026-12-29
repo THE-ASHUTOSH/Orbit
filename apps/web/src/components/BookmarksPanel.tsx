@@ -6,11 +6,13 @@ import type { Bookmark } from '../lib/api';
 
 export function BookmarksPanel({
   bookmarks,
+  canRemove,
   onClose,
   onOpen,
   onRemove,
 }: {
   bookmarks: Bookmark[];
+  canRemove: boolean;
   onClose: () => void;
   onOpen: (url: string) => void;
   onRemove: (id: string) => void;
@@ -36,7 +38,7 @@ export function BookmarksPanel({
                 <span className="block truncate font-medium">{b.title || b.url}</span>
                 <span className="block truncate text-ink-3">{b.url}</span>
               </button>
-              <button
+              {canRemove && <button
                 onClick={() => onRemove(b.id)}
                 title="Remove bookmark"
                 // Without this the accessible name is the "x" glyph: text
@@ -45,7 +47,7 @@ export function BookmarksPanel({
                 className="shrink-0 rounded px-1.5 py-1 text-ink-3 hover:bg-elev hover:text-red-400"
               >
                 ×
-              </button>
+              </button>}
             </li>
           ))}
         </ul>

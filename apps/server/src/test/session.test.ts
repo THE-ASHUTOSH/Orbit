@@ -31,6 +31,14 @@ test('session: cookie header parsing', () => {
   assert.equal(jar.other, ' spaced ');
 });
 
+test('session: a cookie that is not valid percent-encoding is kept raw, not thrown on', () => {
+  // Anyone can send this without signing in, and the WebSocket upgrade parses it
+  // outside express - so a throw here used to take the whole server down.
+  const jar = parseCookies('bad=%; worse=%E0%A4%A; cb_session=sess_X.mac');
+  assert.equal(jar.bad, '%');
+  assert.equal(jar.cb_session, 'sess_X.mac', 'and the cookies after it still parse');
+});
+
 // --- session-cookie stash ---------------------------------------------------
 
 test('session cookies: the stash round-trips, and a wrong key is refused', () => {

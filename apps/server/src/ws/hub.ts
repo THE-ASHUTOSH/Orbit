@@ -60,7 +60,8 @@ class Connection implements FrameSink {
 
   constructor(
     readonly ws: WebSocket,
-    readonly user: UserRow,
+    /** Replaced by refreshUser when an admin changes the account mid-session. */
+    public user: UserRow,
     readonly sessionId: string,
     readonly ip: string,
   ) {
@@ -119,35 +120,18 @@ export class Hub {
 
   constructor(private readonly rt: Runtime) {
     this.rt.tabs.on('tab.created', (tab) => {
-      // Explicit creates carry their requester; a popup is attributed to whoever
-      // was last driving the tab that opened it.
-      const opener = tab.openerTabId ? this.rt.tabs.get(tab.openerTabId) : undefined;
-      /**
-       * Who this tab belongs to, in order of how much we actually know:
-       *
-       * 1. the client that asked for it;
-       * 2. whoever was just driving the tab that opened it;
-       * 3. whoever owns the tab that opened it - a popup from your tab is yours
-       *    even if you had not touched it for a while;
-       * 4. failing all that, the only person who has been active at all.
-       *
-       * Step 4 is what rescues a tab an extension opened for itself: there is no
-       * opener and no requester, so without it the tab belongs to nobody and
-       * nobody's view follows it. It is used only when exactly one person has
-       * been active, so it never guesses between two people.
-       */
-      const active = this.rt.input.recentActors();
-      const openedBy =
-        tab.createdBy ??
-        (tab.openerTabId ? this.rt.input.lastActor(tab.openerTabId) : null) ??
-        opener?.createdBy ??
-        (active.length === 1 ? active[0]! : null);
+      // Explicit creates carry their requester; anything else has to be worked out.
+      const openedBy = tab.createdBy ?? this.whoOpened(tab.openerTabId);
       // Attribution is also ownership: a tab a link opened belongs to the person
       // who clicked the link, not to nobody.
       if (openedBy && !tab.createdBy) this.rt.tabs.claim(tab.tabId, openedBy);
       this.broadcast({ type: 'tab.created', tab: this.rt.tabInfo(tab), openedBy }, (c) =>
         canViewTab(c.user, tab.tabId),
       );
+    });
+    this.rt.tabs.on('popup.refused', (openerTabId: string | null) => {
+      const who = this.whoOpened(openerTabId);
+      for (const c of this.connections.values()) if (c.userId === who) c.fail('tab_limit');
     });
     this.rt.tabs.on('tab.closed', (tabId: string) => {
       this.rt.input.dropTab(tabId);
@@ -211,6 +195,27 @@ export class Hub {
     this.timers.push(setInterval(() => this.flushCursors(), CURSOR_FLUSH_MS));
     if (config.metricsEnabled) this.timers.push(setInterval(() => this.pushMetrics(), 2000));
     for (const t of this.timers) t.unref();
+  }
+
+  /**
+   * Who is behind a tab Chromium opened by itself, in order of how much we know:
+   *
+   * 1. whoever was just driving the tab that opened it;
+   * 2. whoever owns the tab that opened it - a popup from your tab is yours even
+   *    if you had not touched it for a while;
+   * 3. failing that, the only person who has been active at all.
+   *
+   * Step 3 is what rescues a tab an extension opened for itself: there is no
+   * opener and no requester, so without it the tab belongs to nobody and nobody's
+   * view follows it. It is used only when exactly one person has been active, so
+   * it never guesses between two people.
+   */
+  private whoOpened(openerTabId: string | null): string | null {
+    const active = this.rt.input.recentActors();
+    return (
+      (openerTabId ? this.rt.input.lastActor(openerTabId) ?? this.rt.tabs.get(openerTabId)?.createdBy : null) ??
+      (active.length === 1 ? active[0]! : null)
+    );
   }
 
   // --- lifecycle -----------------------------------------------------------
@@ -533,13 +538,11 @@ export class Hub {
           detail: { to: msg.userId },
         });
         const byDisplayName = conn.user.display_name || conn.user.username;
-        for (const c of this.connections.values()) {
-          if (c.userId !== msg.userId) continue;
-          c.send({ type: 'tab.access.decided', tabId: msg.tabId, granted: msg.grant, byDisplayName });
-          // The permission itself, so the client stops being view-only without a
-          // reconnect or a re-subscribe.
-          c.send({ type: 'tab.permissions', tabId: msg.tabId, permission: effectivePermission(c.user, msg.tabId) });
-        }
+        this.broadcast(
+          { type: 'tab.access.decided', tabId: msg.tabId, granted: msg.grant, byDisplayName },
+          (c) => c.userId === msg.userId,
+        );
+        this.pushPermission(msg.userId, msg.tabId);
         return;
       }
 
@@ -710,11 +713,48 @@ export class Hub {
     return this.connections.size;
   }
 
-  /** Admin: cut a specific user's sockets. */
+  /**
+   * Tell one user what they may now do on a tab, so their client changes without
+   * a reconnect or a re-subscribe. Worked out per person rather than passed in:
+   * the grant that was written is not always the permission that results.
+   */
+  pushPermission(userId: string, tabId: string): void {
+    for (const c of this.connections.values())
+      if (c.userId === userId)
+        c.send({ type: 'tab.permissions', tabId, permission: effectivePermission(c.user, tabId) });
+  }
+
+  /**
+   * An account changed under a live session. Connections hold the user they
+   * signed in as, and every permission check reads it from there - so without
+   * this a demoted admin stays an admin until they happen to reconnect.
+   */
+  refreshUser(userId: string): void {
+    const user = getUser(userId);
+    if (!user) return;
+    for (const c of this.connections.values()) {
+      if (c.userId !== userId) continue;
+      c.user = user;
+      for (const tabId of c.subscriptions)
+        c.send({ type: 'tab.permissions', tabId, permission: effectivePermission(user, tabId) });
+    }
+    this.broadcastPresence();
+  }
+
+  /** Cut every socket of a user whose sessions are gone. */
   disconnectUser(userId: string, reason = 'disconnected by administrator'): number {
+    return this.disconnect((c) => c.userId === userId, reason);
+  }
+
+  /** Cut the sockets one sign-in opened, leaving the user's other devices alone. */
+  disconnectSession(sessionId: string): number {
+    return this.disconnect((c) => c.sessionId === sessionId, 'signed out');
+  }
+
+  private disconnect(match: (c: Connection) => boolean, reason: string): number {
     let n = 0;
     for (const conn of [...this.connections.values()]) {
-      if (conn.userId !== userId) continue;
+      if (!match(conn)) continue;
       conn.send({ type: 'error', code: 'forbidden', message: reason });
       conn.ws.close(1000, 'administrator');
       n++;

@@ -26,11 +26,13 @@ const when = (ms: number) => {
 
 export function Downloads({
   files,
+  canDelete,
   onClose,
   onDelete,
   onRefresh,
 }: {
   files: DownloadFile[];
+  canDelete: boolean;
   onClose: () => void;
   onDelete: (name: string) => void;
   onRefresh: () => void;
@@ -74,13 +76,13 @@ export function Downloads({
               >
                 Save
               </a>
-              <button
+              {canDelete && <button
                 onClick={() => onDelete(f.name)}
                 className="shrink-0 rounded px-1.5 py-1 text-ink-3 hover:bg-elev hover:text-red-400"
                 title="Delete from the server"
               >
                 ×
-              </button>
+              </button>}
             </li>
           ))}
         </ul>

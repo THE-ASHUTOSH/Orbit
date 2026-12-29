@@ -142,6 +142,12 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     next();
   };
 
+  /** Bookmarks, downloads and uploads belong to everyone; a viewer only watches. */
+  const canChangeShared = (req: Request, res: Response, next: NextFunction) => {
+    if (!roleCan(req.user!.role, 'input.send')) return res.status(403).json({ error: 'forbidden' });
+    next();
+  };
+
   // --- auth ----------------------------------------------------------------
 
   const Credentials = z.object({ username: z.string().min(1).max(64), password: z.string().min(1).max(256) });
@@ -174,6 +180,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
 
   app.post('/api/auth/logout', authed, (req, res) => {
     deleteSession(req.sessionId!);
+    hub().disconnectSession(req.sessionId!);
     res.setHeader('Set-Cookie', serializeCookie(null));
     audit('auth.logout', { userId: req.user!.id });
     res.json({ ok: true });
@@ -187,6 +194,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     const parsed = z.object({ password: z.string().min(8).max(256) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'password_too_short' });
     setUserPassword(req.user!.id, parsed.data.password);
+    hub().disconnectUser(req.user!.id, 'password changed - sign in again');
     audit('auth.password.change', { userId: req.user!.id });
     res.json({ ok: true });
   });
@@ -315,8 +323,14 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'invalid_request' });
     const target = param(req, 'userId');
-    if (parsed.data.role) setUserRole(target, parsed.data.role);
-    if (parsed.data.password) setUserPassword(target, parsed.data.password);
+    if (parsed.data.role) {
+      setUserRole(target, parsed.data.role);
+      hub().refreshUser(target);
+    }
+    if (parsed.data.password) {
+      setUserPassword(target, parsed.data.password);
+      hub().disconnectUser(target, 'password changed - sign in again');
+    }
     audit('admin.user.update', { userId: req.user!.id, detail: { target, role: parsed.data.role } });
     res.json({ ok: true });
   });
@@ -369,7 +383,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
 
   app.get('/api/bookmarks', authed, (_req, res) => res.json({ bookmarks: listBookmarks() }));
 
-  app.post('/api/bookmarks', authed, (req, res) => {
+  app.post('/api/bookmarks', authed, canChangeShared, (req, res) => {
     const parsed = z.object({ url: z.string().min(1).max(2048), title: z.string().max(300).optional() }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'invalid_request' });
     const url = normalizeUrl(parsed.data.url);
@@ -379,7 +393,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     res.status(201).json({ bookmark });
   });
 
-  app.delete('/api/bookmarks/:name', authed, (req, res) => {
+  app.delete('/api/bookmarks/:name', authed, canChangeShared, (req, res) => {
     removeBookmark(param(req, 'name'));
     res.json({ ok: true });
   });
@@ -579,13 +593,14 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
       tabId: param(req, 'tabId'),
       detail: { target: param(req, 'userId'), permission: parsed.data.permission },
     });
-    hub().broadcast({ type: 'tab.permissions', tabId: param(req, 'tabId'), permission: parsed.data.permission });
+    hub().pushPermission(param(req, 'userId'), param(req, 'tabId'));
     res.json({ ok: true });
   });
 
   app.delete('/api/tabs/:tabId/grants/:userId', authed, (req, res) => {
     if (req.user!.role !== 'admin') return res.status(403).json({ error: 'forbidden' });
     revokeTab(param(req, 'tabId'), param(req, 'userId'));
+    hub().pushPermission(param(req, 'userId'), param(req, 'tabId'));
     audit('tab.revoke', { userId: req.user!.id, tabId: param(req, 'tabId'), detail: { target: param(req, 'userId') } });
     res.json({ ok: true });
   });
@@ -616,7 +631,8 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     createReadStream(file).pipe(res);
   });
 
-  app.delete('/api/downloads/:name', authed, (req, res) => {
+  app.delete('/api/downloads/:name', authed, canChangeShared, (req, res) => {
+    if (!config.downloadsEnabled) return res.status(404).json({ error: 'disabled' });
     const file = path.join(config.downloadDir, path.basename(param(req, 'name')));
     if (existsSync(file)) unlinkSync(file);
     res.json({ ok: true });
@@ -634,9 +650,8 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
    * Raw-body upload into UPLOAD_DIR. Chromium can only ever see this directory,
    * so a page cannot reach anything else on the container filesystem.
    */
-  app.post('/api/uploads/:name', authed, (req, res) => {
+  app.post('/api/uploads/:name', authed, canChangeShared, (req, res) => {
     if (!config.uploadsEnabled) return res.status(404).json({ error: 'disabled' });
-    if (!roleCan(req.user!.role, 'input.send')) return res.status(403).json({ error: 'forbidden' });
     const length = Number(req.headers['content-length'] ?? 0);
     if (length > config.maxUploadBytes) return res.status(413).json({ error: 'too_large' });
     const name = safeName(param(req, 'name'));

@@ -9,6 +9,7 @@ interface Props {
   menu: React.ReactNode;
   onResetZoom: () => void;
   bookmarked: boolean;
+  canBookmark: boolean;
   onToggleBookmark: () => void;
   /** Set when this tab belongs to someone else and control could be asked for. */
   ownerName: string | null;
@@ -25,6 +26,7 @@ export const Toolbar = forwardRef<HTMLInputElement, Props>(function Toolbar(
     menu,
     onResetZoom,
     bookmarked,
+    canBookmark,
     onToggleBookmark,
     ownerName,
     requestPending,
@@ -71,7 +73,7 @@ export const Toolbar = forwardRef<HTMLInputElement, Props>(function Toolbar(
 
       <button
         onClick={onToggleBookmark}
-        disabled={!tab}
+        disabled={!tab || !canBookmark}
         title={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
         aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
         className={`size-7 shrink-0 rounded text-sm hover:bg-elev disabled:opacity-30 ${

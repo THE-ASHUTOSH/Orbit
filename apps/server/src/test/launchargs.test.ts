@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { BrowserManager } from '../browser/BrowserManager.js';
+import { config } from '../config.js';
 
 const args = () => new BrowserManager().launchArgsForTest();
 
@@ -36,6 +37,10 @@ test('launch args: CDP is bound to loopback and the profile is the configured on
   const a = args();
   assert.ok(a.includes('--remote-debugging-address=127.0.0.1'), 'CDP must never listen off-box');
   assert.ok(a.some((x) => x.startsWith('--user-data-dir=')));
+  assert.ok(
+    a.includes(`--host-resolver-rules=MAP *:${config.cdpPort} ^NOTFOUND`),
+    'loopback includes the pages in this browser: they must not reach the debugging port either',
+  );
 });
 
 /**
@@ -47,7 +52,6 @@ test('launch args: CDP is bound to loopback and the profile is the configured on
  * identical 56 KB/frame, and got *softer*. See docs/performance.md#sharpness.
  */
 test('launch args: the device scale factor reaches Chromium, fractions included', async () => {
-  const { config } = await import('../config.js');
   const set = (n: number) => ((config as { deviceScaleFactor: number }).deviceScaleFactor = n);
   const original = config.deviceScaleFactor;
   try {
@@ -99,4 +103,10 @@ test('virtual screen: sized from MAX_VIEWPORT x the same clamped scale', () => {
   assert.equal(geometry('abc'), '2560x1440', 'a typo is 1x, never a 3x guess or a zero-sized screen');
   assert.equal(geometry('0.5'), '2560x1440');
   assert.equal(geometry(''), '2560x1440');
+});
+
+test('docker entrypoint: LF line endings, or the container cannot start', () => {
+  // A Windows checkout used to turn the first line into "#!/bin/sh\\r". .gitattributes prevents it.
+  const script = readFileSync(new URL('../../../../docker-entrypoint.sh', import.meta.url), 'utf8');
+  assert.ok(!script.includes('\r'), 'docker-entrypoint.sh has Windows line endings');
 });

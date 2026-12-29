@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
@@ -696,6 +696,155 @@ test('orbit: end to end', async (t) => {
   });
 
   // --- backpressure / limits ----------------------------------------------
+
+  // --- access changes take effect at once, and shared limits really hold ----
+
+  await t.test('a malformed cookie is a 401, not a crash', async () => {
+    const socket = new WebSocket(`${base.replace('http', 'ws')}/ws`, { headers: { Cookie: 'a=%' } });
+    const status = await new Promise((resolve) => {
+      socket.once('unexpected-response', (_r, res) => resolve(res.statusCode));
+      socket.once('error', (err) => resolve(err.message));
+      setTimeout(() => resolve('no answer'), 3000).unref();
+    });
+    assert.equal(status, 401);
+  });
+
+  createUser('dave', 'dave-password', 'user');
+  const daveId = await userIdOf(base, adminCookie, 'dave');
+  const asAdmin = (method: string, url: string, body?: unknown) =>
+    fetch(`${base}${url}`, {
+      method,
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const openTab = async (client: TestClient, userId: string, url: string): Promise<TabInfo> => {
+    const seen = client.seen('tab.created').length;
+    client.send({ type: 'tab.create', url });
+    return (
+      await waitFor(`${client.name}'s new tab`, () =>
+        client.seen('tab.created').slice(seen).find((m) => m.openedBy === userId),
+      )
+    ).tab;
+  };
+
+  await t.test("the shared browser cannot reach its own debugging port", async () => {
+    const dave = new TestClient('dave', base, await login(base, 'dave', 'dave-password'));
+    await dave.connect();
+    await dave.ready();
+    const victim = server.rt.tabs.get(tab1.tabId)!;
+    const tab = await openTab(dave, daveId, `${server.rt.browser.cdpHttpBase}/json/close/${victim.targetId}`);
+    await sleep(1500);
+    assert.ok(server.rt.tabs.get(tab1.tabId), "one user closed another user's tab through the debugging port");
+    dave.send({ type: 'tab.close', tabId: tab.tabId });
+    await dave.waitForMessage('tab.closed', (m) => m.tabId === tab.tabId);
+    dave.close();
+  });
+
+  await t.test('changing a role applies to the session already open', async () => {
+    const dave = new TestClient('dave-role', base, await login(base, 'dave', 'dave-password'));
+    await dave.connect();
+    await dave.ready();
+    const tab = await openTab(dave, daveId, pageUrl('dave-role'));
+    dave.send({ type: 'tab.subscribe', tabId: tab.tabId, width: 900, height: 600 });
+    await dave.waitForMessage('tab.permissions', (m) => m.permission === 'admin');
+
+    assert.equal((await asAdmin('PATCH', `/api/admin/users/${daveId}`, { role: 'viewer' })).status, 200);
+    await dave.waitForMessage('tab.permissions', (m) => m.permission === 'view', 3000);
+    await dave.type(tab.tabId, 'x');
+    await dave.waitForMessage('error', (m) => m.code === 'forbidden', 3000);
+
+    await asAdmin('PATCH', `/api/admin/users/${daveId}`, { role: 'user' });
+    dave.send({ type: 'tab.close', tabId: tab.tabId });
+    await dave.waitForMessage('tab.closed', (m) => m.tabId === tab.tabId);
+    dave.close();
+  });
+
+  await t.test('resetting a password or signing out closes the sockets it signed in', async () => {
+    const reset = new TestClient('dave-reset', base, await login(base, 'dave', 'dave-password'));
+    await reset.connect();
+    await reset.ready();
+    await asAdmin('PATCH', `/api/admin/users/${daveId}`, { password: 'dave-password-2' });
+    await waitFor('socket closed by the password reset', () => !reset.isOpen, 3000);
+
+    const cookie = await login(base, 'dave', 'dave-password-2');
+    const [laptop, phone] = [
+      new TestClient('dave-laptop', base, cookie),
+      new TestClient('dave-phone', base, await login(base, 'dave', 'dave-password-2')),
+    ];
+    await Promise.all([laptop.connect(), phone.connect()]);
+    await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
+    await waitFor('socket closed by signing out', () => !laptop.isOpen, 3000);
+    assert.ok(phone.isOpen, 'signing out on one device leaves the other alone');
+    phone.close();
+  });
+
+  await t.test("a grant is announced to the person it is about, and nobody else", async () => {
+    const bobId = await bobUserId(base, adminCookie);
+    const dave = new TestClient('dave-grant', base, await login(base, 'dave', 'dave-password-2'));
+    await dave.connect();
+    await dave.ready();
+    const tab = await openTab(dave, daveId, pageUrl('dave-grant'));
+    const about = (c: TestClient) => c.seen('tab.permissions').filter((m) => m.tabId === tab.tabId);
+
+    await asAdmin('PUT', `/api/tabs/${tab.tabId}/grants/${bobId}`, { permission: 'control' });
+    await bob.waitForMessage('tab.permissions', (m) => m.tabId === tab.tabId && m.permission === 'control', 3000);
+    await asAdmin('DELETE', `/api/tabs/${tab.tabId}/grants/${bobId}`);
+    await bob.waitForMessage('tab.permissions', (m) => m.tabId === tab.tabId && m.permission === 'view', 3000);
+    assert.deepEqual(about(dave), [], "the owner was told their own access had changed");
+
+    dave.send({ type: 'tab.close', tabId: tab.tabId });
+    await dave.waitForMessage('tab.closed', (m) => m.tabId === tab.tabId);
+    dave.close();
+  });
+
+  await t.test('a viewer cannot change shared bookmarks or downloads', async () => {
+    const asVera = (method: string, url: string, body?: unknown) =>
+      fetch(`${base}${url}`, {
+        method,
+        headers: { Cookie: veraCookie, 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const added = await asAdmin('POST', '/api/bookmarks', { url: 'https://example.com/keep' });
+    const { bookmark } = (await added.json()) as { bookmark: { id: string } };
+    const file = path.join(dataDir, 'downloads', 'keep.txt');
+    writeFileSync(file, 'keep');
+
+    assert.equal((await asVera('POST', '/api/bookmarks', { url: 'https://example.com/new' })).status, 403);
+    assert.equal((await asVera('DELETE', `/api/bookmarks/${bookmark.id}`)).status, 403);
+    assert.equal((await asVera('DELETE', '/api/downloads/keep.txt')).status, 403);
+    assert.ok(existsSync(file));
+    // Reading and saving are still theirs to do.
+    assert.equal((await asVera('GET', '/api/bookmarks')).status, 200);
+    assert.equal((await asVera('GET', '/api/downloads/keep.txt')).status, 200);
+
+    assert.equal((await asAdmin('DELETE', '/api/downloads/keep.txt')).status, 200);
+    assert.equal((await asAdmin('DELETE', `/api/bookmarks/${bookmark.id}`)).status, 200);
+  });
+
+  await t.test('popups count towards MAX_TABS, and the person who clicked is told', async () => {
+    const dave = new TestClient('dave-popups', base, await login(base, 'dave', 'dave-password-2'));
+    await dave.connect();
+    await dave.ready();
+    const mine = [await openTab(dave, daveId, pageUrl('dave-popups'))];
+    dave.send({ type: 'tab.subscribe', tabId: mine[0]!.tabId, width: 900, height: 600 });
+    await waitFor('the page to stream', () => dave.frames(mine[0]!.tabId) > 0);
+    while (server.rt.tabs.count < 10) mine.push(await openTab(dave, daveId, 'about:blank'));
+
+    for (let i = 0; i < 3; i++) {
+      await dave.click(mine[0]!.tabId, 100, 152); // the target=_blank link
+      await sleep(500);
+    }
+    assert.equal(server.rt.tabs.count, 10, 'popups went past MAX_TABS');
+    await dave.waitForMessage('error', (m) => m.code === 'tab_limit', 3000);
+    const { targetInfos } = await server.rt.browser.cdp.send<{ targetInfos: { type: string }[] }>('Target.getTargets');
+    assert.equal(targetInfos.filter((x) => x.type === 'page').length, 10, 'a refused popup is closed, not left running');
+
+    for (const tab of mine) {
+      dave.send({ type: 'tab.close', tabId: tab.tabId });
+      await dave.waitForMessage('tab.closed', (m) => m.tabId === tab.tabId);
+    }
+    dave.close();
+  });
 
   await t.test('malformed and over-rate messages are rejected, not crashed on', async () => {
     const client = new TestClient('rude', base, carolCookie);

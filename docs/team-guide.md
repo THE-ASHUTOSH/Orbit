@@ -178,7 +178,7 @@ Then send each person the address and their username and password.
 |---|---|
 | **admin** | everything, including managing users, extensions and any tab |
 | **user** | open tabs, browse, type — the normal role for a teammate |
-| **viewer** | watch only; can never type or click in a page |
+| **viewer** | watch only; can never type or click in a page, or change shared bookmarks and downloads |
 
 The other Admin panel sections are **Tabs** (see and close any tab), **Extensions**
 (install Chrome extensions for everyone), **Browser** (restart the browser) and

@@ -1,0 +1,4 @@
+# LF everywhere, including Windows checkouts. The scripts are copied into a Linux
+# image as they are on disk, and "#!/bin/sh\r" is not a program Linux can find.
+* text=auto eol=lf
+*.docx binary

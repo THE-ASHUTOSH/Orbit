@@ -7,6 +7,7 @@
  */
 import http from 'node:http';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import express from 'express';
 import { config, configWarnings } from './config.js';
@@ -127,8 +128,9 @@ async function main(): Promise<void> {
 }
 
 // Only self-start when executed directly, so importing this module in a test
-// does not boot a second server.
-if (process.argv[1] && import.meta.url === `file://${path.resolve(process.argv[1])}`) {
+// does not boot a second server. pathToFileURL, not `file://${...}`: the hand-built
+// form never matches on Windows or in a path with a space.
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch((err) => {
     log.error('fatal startup error', { err });
     process.exit(1);

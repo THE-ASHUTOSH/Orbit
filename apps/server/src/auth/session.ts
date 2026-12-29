@@ -51,7 +51,14 @@ export function parseCookies(header: string | undefined): Record<string, string>
   for (const part of (header ?? '').split(';')) {
     const eq = part.indexOf('=');
     if (eq < 0) continue;
-    out[part.slice(0, eq).trim()] = decodeURIComponent(part.slice(eq + 1).trim());
+    const value = part.slice(eq + 1).trim();
+    try {
+      out[part.slice(0, eq).trim()] = decodeURIComponent(value);
+    } catch {
+      // Not percent-encoding. Never throw: this runs on unauthenticated upgrades,
+      // where an exception is uncaught and stops the server for everybody.
+      out[part.slice(0, eq).trim()] = value;
+    }
   }
   return out;
 }

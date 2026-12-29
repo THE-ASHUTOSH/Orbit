@@ -471,6 +471,16 @@ export class TabManager extends EventEmitter {
     this.expecting.delete(targetInfo.targetId);
     const isNewPopup = !reserved;
     const tabId = reserved?.tabId ?? id('tab');
+    const openerTabId = targetInfo.openerId ? (this.byTarget.get(targetInfo.openerId) ?? null) : null;
+
+    // createTab checked the limit for its own tabs; a popup never went through
+    // it, so a page (or a few clicks) could open as many as it liked.
+    if (isNewPopup && this.tabs.size + this.pendingCreates >= config.maxTabs) {
+      log.warn('popup refused: tab limit', { openerTabId, limit: config.maxTabs });
+      await this.cdp!.send('Target.closeTarget', { targetId: targetInfo.targetId }).catch(() => {});
+      this.emit('popup.refused', openerTabId);
+      return;
+    }
 
     const tab: Tab = {
       tabId,
@@ -484,7 +494,7 @@ export class TabManager extends EventEmitter {
       canGoForward: false,
       width: reserved?.width ?? config.viewport.width,
       height: reserved?.height ?? config.viewport.height,
-      openerTabId: targetInfo.openerId ? (this.byTarget.get(targetInfo.openerId) ?? null) : null,
+      openerTabId,
       baseWidth: reserved?.width ?? config.viewport.width,
       baseHeight: reserved?.height ?? config.viewport.height,
       zoom: 1,

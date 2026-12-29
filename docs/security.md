@@ -18,13 +18,18 @@ client ──► authenticated REST/WebSocket ──► browser controller ─�
 Structural, not merely configured:
 
 - Chromium is launched with `--remote-debugging-address=127.0.0.1`.
-- Chromium is a **child of the server process, in the same container**, so the
-  only thing that can reach loopback is the server itself.
+- Chromium is a **child of the server process, in the same container**, so
+  nothing outside that container can reach loopback.
+- **The browser's own pages can**, and the port answers plain GETs, so Chromium is
+  also launched with `--host-resolver-rules=MAP *:<port> ^NOTFOUND`: no page,
+  redirect or script in it can connect to that port under any name or address.
+  Verified in `integration.test.ts` ("the shared browser cannot reach its own
+  debugging port").
 - Port 9222 is not published, not in `EXPOSE`, and not on any Docker network.
 - No route or message type forwards a raw CDP command **except** the DevTools
   proxy described below, which is disabled by default.
-- `CDP_PORT=0` is supported (OS-assigned port, discovered via the profile's
-  `DevToolsActivePort`) so a fixed port cannot be squatted or guessed.
+- `CDP_PORT=0` is supported (a free port is picked at each launch) so a fixed port
+  cannot be squatted or guessed.
 
 ## DevTools (`DEVTOOLS_ENABLED`, off by default)
 
@@ -91,7 +96,10 @@ controls as a courtesy; it is never the check.
 |---|---|
 | `admin` | everything: tabs, users, grants, browser restart, cookie inspection, audit |
 | `user` | view and control permitted tabs, create/close/rename tabs, see presence |
-| `viewer` | view only - **input is refused server-side even if granted control** |
+| `viewer` | view only - **input is refused server-side even if granted control**, and so is adding or removing shared bookmarks, downloads and uploads |
+
+Changes to an account apply to sessions already open: a new role takes effect on
+the next message, and a password change or sign-out closes the sockets it covers.
 
 Per-tab grants (`view` / `control` / `admin`) override the default for a `user`;
 a `viewer` is capped at `view` regardless, so a mistaken grant cannot turn one
