@@ -1,5 +1,5 @@
 # Every push to main and every pull request: does it build, do the tests pass
-# against a real Chrome, and does the Docker image actually come up healthy?
+# against a real Chromium, and does the Docker image actually come up healthy?
 name: CI
 on:
   push:
@@ -20,9 +20,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
-      - run: npm test
-        env:
-          CHROMIUM_PATH: /usr/bin/google-chrome
+      # Chromium, not the runner's Google Chrome: Chrome refuses the extension that
+      # records sound. With CI=true (set by GitHub) those tests may not be skipped.
+      - run: npx --yes playwright@1.59.1 install --with-deps --no-shell chromium
+      - run: CHROMIUM_PATH=$(ls ~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome) npm test
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 20

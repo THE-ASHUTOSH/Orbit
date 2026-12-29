@@ -68,8 +68,12 @@ fix: making the environment genuinely normal, not spoofing signals to look norma
   frames. This is a feature (an idle tab costs nothing) with one sharp edge: a
   late joiner would see nothing on a static page, so `StreamManager` sends an
   explicit keyframe (`Page.captureScreenshot`) to each new subscriber.
-- **No audio.** Screencast is video only. Audio would need a separate path
-  (option B gets it for free).
+- **Sound needs its own path.** Screencast is video only, so a small extension that
+  ships with Orbit records each tab people listen to (`tabCapture`) and hands the
+  samples to the server through a CDP binding. It is sent uncompressed (48 kHz,
+  stereo, 16-bit, ~1.5 Mbps per listener) because every compressed option needs
+  HTTPS in the client or extra network ports, and Orbit is mostly plain HTTP on a
+  LAN. No sound card or PulseAudio is involved: Chromium records a tab without one.
 - **Per-frame JPEG cost.** Full-frame encoding every repaint, with no motion
   compensation. Visible in the CPU numbers: ~5-6% of one CPU per streaming tab.
 

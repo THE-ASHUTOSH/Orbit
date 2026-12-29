@@ -17,7 +17,7 @@
 | 0 | 8 bugs + line endings fixed | done | no |
 | 1 | GitHub tests every change by itself | written, runs on first push | no |
 | 2 | The smaller problems fixed | small | how long to keep old files |
-| 3 | **Sound** from each tab | medium | no - tested, it works |
+| 3 | **Sound** from each tab | done | no |
 | 4 | Admin screens for things the server can already do | small | no |
 | 5 | **Private spaces** per person or team | large | yes - see the questions there |
 | 6 | Lighter video for slow networks | large, uncertain | only if you need it |
@@ -140,6 +140,8 @@ Checking a password blocks the whole server while it runs. And with `TRUST_PROXY
 
 ## Phase 3 - Sound
 
+**Status (2026-12-29): built and tested, also inside Docker.** Differences from the text below: no PulseAudio was needed; the sound tests live in `audio.test.ts` so they run in parallel; sound that falls more than 250 ms behind is skipped (not 400 ms), because a delay below the limit never goes away by itself. A review then added two things: pictures give way to sound on a slow link, and the speaker button disappears if the sound extension crashes. Still to do: listen by hand on a computer and a phone.
+
 **Why:** videos and calls are silent today. This is the biggest thing missing.
 
 **How it will work:** a small extension, built into Orbit, listens to one tab at a time and hands the sound to the server. The server sends it to people watching that tab who switched sound on. Nobody hears tabs they are not looking at.
@@ -167,12 +169,12 @@ Checking a password blocks the whole server while it runs. And with `TRUST_PROXY
 - Produces: `class AudioManager { attach(cdp): void; subscribe(tabId: string, sink: AudioSink): Promise<void>; unsubscribe(tabId: string, sinkId: string): void }` and `interface AudioSink { id: string; sendAudio(data: Uint8Array): void }`
 - Produces: `config.audioEnabled` from `AUDIO_ENABLED`, default `true`
 
-- [ ] **Step 1: Check the container first.** Start the image with Docker, load the extension, play a tone and measure the peak level. If it is silent, add `pulseaudio` with a null output to the Dockerfile and measure again. Do not continue until the peak is above 0.
-- [ ] **Step 2:** Tests. `launchargs`: there is one `--load-extension` holding both the audio extension and the installed ones, and `--mute-audio` is absent. `integration`: with a page playing a 440 Hz tone, a subscriber gets samples with a peak above 0.1; a second, silent tab sends nothing; the extension appears in neither the tab list nor `listExtensions()`; after killing Chromium, samples arrive again.
-- [ ] **Step 3:** Run. Expected: FAIL, `AudioManager` does not exist.
-- [ ] **Step 4:** Build the extension. Permissions: `tabCapture`, `offscreen`, `debugger` (used only to match Chromium's tab number to Orbit's `targetId`). Give the manifest a fixed `key` so its id never changes, and no `externally_connectable`, so web pages cannot talk to it.
-- [ ] **Step 5:** Build `AudioManager`. Capture starts with the first listener and stops with the last. Sound reaches the server through a CDP binding named `__orbitAudio` on the offscreen page, in 40 ms pieces, so no new network door is opened. Stop sending after 500 ms of silence.
-- [ ] **Step 6:** Google Chrome itself may refuse `--load-extension`. If the extension does not load, log one warning and report `features.audio: false`. In CI, run the tests with Playwright's Chromium instead of Google Chrome, so this one is not skipped. Run all tests: PASS.
+- [x] **Step 1: Check the container first.** Start the image with Docker, load the extension, play a tone and measure the peak level. If it is silent, add `pulseaudio` with a null output to the Dockerfile and measure again. Do not continue until the peak is above 0.
+- [x] **Step 2:** Tests. `launchargs`: there is one `--load-extension` holding both the audio extension and the installed ones, and `--mute-audio` is absent. `integration`: with a page playing a 440 Hz tone, a subscriber gets samples with a peak above 0.1; a second, silent tab sends nothing; the extension appears in neither the tab list nor `listExtensions()`; after killing Chromium, samples arrive again.
+- [x] **Step 3:** Run. Expected: FAIL, `AudioManager` does not exist.
+- [x] **Step 4:** Build the extension. Permissions: `tabCapture`, `offscreen`, `debugger` (used only to match Chromium's tab number to Orbit's `targetId`). Give the manifest a fixed `key` so its id never changes, and no `externally_connectable`, so web pages cannot talk to it.
+- [x] **Step 5:** Build `AudioManager`. Capture starts with the first listener and stops with the last. Sound reaches the server through a CDP binding named `__orbitAudio` on the offscreen page, in 40 ms pieces, so no new network door is opened. Stop sending after 500 ms of silence.
+- [x] **Step 6:** Google Chrome itself may refuse `--load-extension`. If the extension does not load, log one warning and report `features.audio: false`. In CI, run the tests with Playwright's Chromium instead of Google Chrome, so this one is not skipped. Run all tests: PASS.
 
 ### Task 3.2: Send it to the right people
 
@@ -184,8 +186,8 @@ Checking a password blocks the whole server while it runs. And with `TRUST_PROXY
 - `nextStart(now: number, playhead: number): number`, times in seconds
 - `features.audio: boolean`
 
-- [ ] **Step 1:** Tests. Encode and decode give back the same bytes. `decodeFrame` returns `null` for a sound packet. `nextStart(10, 10.1) === 10.1` (on time); `nextStart(10, 9) === 10.12` (ran dry, so rebuild a 120 ms cushion); `nextStart(10, 10.6) === 10.12` (more than 400 ms behind, so skip forward). Someone who may not view a tab gets `forbidden`. Unsubscribing from the tab stops its sound.
-- [ ] **Step 2:** Run (FAIL), then implement. Drop sound for a connection whose `bufferedAmount` is over 256 KB. Run all tests: PASS.
+- [x] **Step 1:** Tests. Encode and decode give back the same bytes. `decodeFrame` returns `null` for a sound packet. `nextStart(10, 10.1) === 10.1` (on time); `nextStart(10, 9) === 10.12` (ran dry, so rebuild a 120 ms cushion); `nextStart(10, 10.6) === 10.12` (more than 400 ms behind, so skip forward). Someone who may not view a tab gets `forbidden`. Unsubscribing from the tab stops its sound.
+- [x] **Step 2:** Run (FAIL), then implement. Drop sound for a connection whose `bufferedAmount` is over 256 KB. Run all tests: PASS.
 
 ### Task 3.3: The speaker button
 
@@ -193,8 +195,8 @@ Checking a password blocks the whole server while it runs. And with `TRUST_PROXY
 
 **Interfaces:** `class TabAudio { start(tabId: string): void; stop(): void; push(header: AudioHeader, pcm: Uint8Array): void }`
 
-- [ ] **Step 1:** e2e test: the speaker button starts as "Turn sound on"; no `tab.audio` message is sent before a click; after a click its label is "Turn sound off"; switching tabs moves the sound to the new tab.
-- [ ] **Step 2:** Implement with `AudioContext` and `AudioBufferSourceNode`, timed by `nextStart`. Create the context inside the click, because browsers block sound until someone clicks. Sound is off by default, and each person controls only their own.
+- [x] **Step 1:** e2e test: the speaker button starts as "Turn sound on"; no `tab.audio` message is sent before a click; after a click its label is "Turn sound off"; switching tabs moves the sound to the new tab.
+- [x] **Step 2:** Implement with `AudioContext` and `AudioBufferSourceNode`, timed by `nextStart`. Create the context inside the click, because browsers block sound until someone clicks. Sound is off by default, and each person controls only their own.
 - [ ] **Step 3:** Listen by hand to a video for 10 minutes on a computer and a phone: no drift, no crackle. Then update "No audio" in `README.md`, `docs/decisions.md` and `docs/performance.md`.
 
 ---

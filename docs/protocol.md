@@ -5,7 +5,7 @@ schemas, and the TypeScript types are inferred from them, so the validator and
 the type cannot drift. Both `apps/server` and `apps/web` import the same package.
 
 Transport: one WebSocket at `/ws`, authenticated by the session cookie at upgrade
-time. Text frames carry JSON control messages; binary frames carry video.
+time. Text frames carry JSON control messages; binary frames carry video and sound.
 
 ## Rules
 
@@ -30,7 +30,8 @@ time. Text frames carry JSON control messages; binary frames carry video.
 | `input.touch` | `touchstart` / `touchmove` / `touchend` / `touchcancel` | control |
 | `cursor` | cursor telemetry for the overlay (never reaches Chromium) | view |
 | `tab.subscribe` | start receiving frames for a tab | view |
-| `tab.unsubscribe` | stop receiving frames | - |
+| `tab.unsubscribe` | stop receiving frames, and sound | - |
+| `tab.audio` | `on: true` / `false`: start or stop hearing a tab | view |
 | `tab.create` | new tab, optional `url` and `label` | role `tab.create` |
 | `tab.close` | close a tab | the owner or an admin (role `tab.close` alone when `TAB_OWNERSHIP=false`) |
 | `tab.navigate` | navigate a tab | control |
@@ -150,6 +151,13 @@ test.
 clock: after an `input.ack` gives `dispatchedAt`, the first frame with
 `capturedAt >= dispatchedAt` is the frame that shows that input. See
 [performance.md](performance.md).
+
+### Sound
+
+The same layout with `0xCA` as the first byte. The header is
+`{ tabId, capturedAt }` and the rest is 40 ms of samples: 48 kHz, stereo,
+signed 16-bit. Nothing is sent while a tab is silent. `nextStart()` in
+`packages/protocol` says when to play each piece.
 
 ## Rate limits and backpressure
 

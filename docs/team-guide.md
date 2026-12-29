@@ -26,6 +26,7 @@ watching someone else's cursor. Everyone browses independently.
    - [Tabs: everything you can do](#tabs-everything-you-can-do)
    - [Zoom](#zoom)
    - [Full screen](#full-screen)
+   - [Sound](#sound)
    - [Bookmarks and history](#bookmarks-and-history)
    - [Downloads: getting a file onto your own computer](#downloads-getting-a-file-onto-your-own-computer)
    - [Uploading a file to a page](#uploading-a-file-to-a-page)
@@ -257,6 +258,13 @@ Option/Alt+F, or ⋮ Menu → Full screen. The page fills your screen and Orbit'
 tab strip and toolbar stay visible, so you can still switch tabs. Same keys, or
 Escape, to leave.
 
+### Sound
+
+Click the speaker 🔇 next to the bookmark star to hear the tab you are looking at,
+and click it again to stop. It is off every time you open Orbit, it is only for
+you, and it follows you when you switch tabs. Anyone who can see a tab can listen
+to it. It uses about 1.5 Mbps while something is playing.
+
 ### Bookmarks and history
 
 - **Bookmark this page:** the star in the toolbar. Click again to remove.
@@ -485,6 +493,7 @@ default.
 | `STREAM_QUALITY` | picture quality, 1–100. Lower means less bandwidth | `80` | `70` for slow networks |
 | `MAX_FPS` | how smooth motion is. Lower uses less CPU | `30` | `45` for video |
 | `PERSIST_SESSION_COOKIES` | keep everyone signed in to websites when Orbit restarts | `true` | `false` to always start signed out |
+| `AUDIO_ENABLED` | sound from tabs, for whoever clicks the speaker | `true` | `false` on a very slow network |
 | `TAB_OWNERSHIP` | tabs belong to whoever opened them. Off means anyone can type in any tab | `true` | leave on |
 | `MAX_TABS` / `MAX_USERS` | limits, so one busy day cannot overwhelm the machine | `20` / `50` | — |
 | `CPU_LIMIT` / `MEMORY_LIMIT` | how much of the host machine Orbit may use | `4.0` / `4g` | `6.0` / `6g` if you have it |

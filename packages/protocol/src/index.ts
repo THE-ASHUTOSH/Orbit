@@ -122,6 +122,13 @@ export const UnsubscribeTabMessage = z.object({
   tabId: TabId,
 });
 
+/** Start or stop hearing a tab. Off until asked for, and per person. */
+export const TabAudioMessage = z.object({
+  type: z.literal('tab.audio'),
+  tabId: TabId,
+  on: z.boolean(),
+});
+
 export const TabCreateMessage = z.object({
   type: z.literal('tab.create'),
   url: z.string().max(2048).optional(),
@@ -224,6 +231,7 @@ export const ClientMessage = z.discriminatedUnion('type', [
   CursorMessage,
   SubscribeTabMessage,
   UnsubscribeTabMessage,
+  TabAudioMessage,
   TabCreateMessage,
   TabCloseMessage,
   TabNavigateMessage,
@@ -294,7 +302,7 @@ export interface BrowserState {
   tabs: TabInfo[];
   users: UserInfo[];
   limits: { maxTabs: number; maxUsers: number; maxFps: number };
-  features: { clipboard: boolean; downloads: boolean; uploads: boolean; webrtc: boolean; devtools: boolean };
+  features: { audio: boolean; clipboard: boolean; downloads: boolean; uploads: boolean; webrtc: boolean; devtools: boolean };
 }
 
 export interface Cursor {
@@ -403,14 +411,15 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
 // ---------------------------------------------------------------------------
 
 /**
- * Binary frame layout (little-endian):
- *   0    u8   magic (FRAME_MAGIC)
+ * Binary layout (little-endian), shared by pictures and sound:
+ *   0    u8   magic (FRAME_MAGIC or AUDIO_MAGIC)
  *   1    u8   flags (reserved, 0)
  *   2    u16  header byte length
- *   4    ...  UTF-8 JSON FrameHeader
- *   ...  ...  image bytes (JPEG)
+ *   4    ...  UTF-8 JSON FrameHeader or AudioHeader
+ *   ...  ...  image bytes (JPEG), or samples (48 kHz, stereo, signed 16-bit)
  */
 export const FRAME_MAGIC = 0xcb;
+export const AUDIO_MAGIC = 0xca;
 export const FRAME_PREFIX_BYTES = 4;
 
 export interface FrameHeader {
@@ -435,29 +444,67 @@ export interface FrameHeader {
   scale?: number;
 }
 
-export function encodeFrame(header: FrameHeader, image: Uint8Array): Uint8Array {
+export interface AudioHeader {
+  tabId: string;
+  /** Server clock when the sound arrived from the tab. */
+  capturedAt: number;
+}
+export const AUDIO_SAMPLE_RATE = 48_000;
+
+function encodePacket(magic: number, header: object, body: Uint8Array): Uint8Array {
   const json = new TextEncoder().encode(JSON.stringify(header));
-  const out = new Uint8Array(FRAME_PREFIX_BYTES + json.length + image.length);
+  const out = new Uint8Array(FRAME_PREFIX_BYTES + json.length + body.length);
   const view = new DataView(out.buffer);
-  out[0] = FRAME_MAGIC;
+  out[0] = magic;
   out[1] = 0;
   view.setUint16(2, json.length, true);
   out.set(json, FRAME_PREFIX_BYTES);
-  out.set(image, FRAME_PREFIX_BYTES + json.length);
+  out.set(body, FRAME_PREFIX_BYTES + json.length);
   return out;
 }
 
-export function decodeFrame(buf: ArrayBuffer): { header: FrameHeader; image: Uint8Array } | null {
+function decodePacket<H>(magic: number, buf: ArrayBuffer): { header: H; body: Uint8Array } | null {
   if (buf.byteLength < FRAME_PREFIX_BYTES) return null;
   const bytes = new Uint8Array(buf);
-  if (bytes[0] !== FRAME_MAGIC) return null;
+  if (bytes[0] !== magic) return null;
   const headerLen = new DataView(buf).getUint16(2, true);
   if (buf.byteLength < FRAME_PREFIX_BYTES + headerLen) return null;
   const json = new TextDecoder().decode(bytes.subarray(FRAME_PREFIX_BYTES, FRAME_PREFIX_BYTES + headerLen));
-  return {
-    header: JSON.parse(json) as FrameHeader,
-    image: bytes.subarray(FRAME_PREFIX_BYTES + headerLen),
-  };
+  return { header: JSON.parse(json) as H, body: bytes.subarray(FRAME_PREFIX_BYTES + headerLen) };
+}
+
+export function encodeFrame(header: FrameHeader, image: Uint8Array): Uint8Array {
+  return encodePacket(FRAME_MAGIC, header, image);
+}
+export function decodeFrame(buf: ArrayBuffer): { header: FrameHeader; image: Uint8Array } | null {
+  const packet = decodePacket<FrameHeader>(FRAME_MAGIC, buf);
+  return packet && { header: packet.header, image: packet.body };
+}
+
+export function encodeAudio(header: AudioHeader, pcm: Uint8Array): Uint8Array {
+  return encodePacket(AUDIO_MAGIC, header, pcm);
+}
+export function decodeAudio(buf: ArrayBuffer): { header: AudioHeader; pcm: Uint8Array } | null {
+  const packet = decodePacket<AudioHeader>(AUDIO_MAGIC, buf);
+  return packet && { header: packet.header, pcm: packet.body };
+}
+
+/** How much sound is held back so an uneven network is not heard. */
+const AUDIO_CUSHION_S = 0.12;
+/**
+ * Further behind the picture than this and the backlog is thrown away. A backlog
+ * never drains by itself - sound arrives as fast as it plays - so whatever is
+ * allowed here can become the permanent delay between lips and voice.
+ */
+const AUDIO_MAX_LAG_S = 0.25;
+
+/**
+ * When to play the next piece of sound, in seconds on the player's clock.
+ * `playhead` is when the last piece ends. Normally the next one follows it
+ * exactly; if we ran dry or fell behind, start again from a fresh cushion.
+ */
+export function nextStart(now: number, playhead: number): number {
+  return playhead < now || playhead > now + AUDIO_MAX_LAG_S ? now + AUDIO_CUSHION_S : playhead;
 }
 
 // ---------------------------------------------------------------------------

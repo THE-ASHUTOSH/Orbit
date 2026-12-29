@@ -492,6 +492,7 @@ that matter most:
 | `CHROMIUM_HEADLESS` | `false` | headed on Xvfb; websites treat headless as unusual |
 | `DEVTOOLS_ENABLED` | `false` | admin DevTools — read the security doc first |
 | `EXTENSIONS_ENABLED` | `true` | extension loading |
+| `AUDIO_ENABLED` | `true` | sound from tabs, for people who switch it on |
 | `MAX_TABS` / `MAX_USERS` | `20` / `50` | resource ceilings |
 | `DEFAULT_TAB_PERMISSION` | `control` | `view` makes control opt-in per tab |
 | `TAB_OWNERSHIP` | `true` | a tab belongs to whoever opened it; others watch until granted control. `false` restores the shared free-for-all |
@@ -614,7 +615,8 @@ Re-run before believing it, and use `ITEST_LOG=debug npm test` when it repeats.
 Honest list, expanded in [security.md](docs/security.md#known-limitations) and
 [performance.md](docs/performance.md#honest-limitations):
 
-- **No audio.** Screencast is video only.
+- **Sound is uncompressed**, about 1.5 Mbps per listener, and needs Chromium: Google
+  Chrome refuses the extension that records it. The Docker image has Chromium.
 - **One shared cookie jar by design.** Anyone with control can act as whoever the
   browser is signed in as. Per-user isolation is a documented seam
   (`Target.createBrowserContext`), not an implemented feature.

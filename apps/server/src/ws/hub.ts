@@ -136,6 +136,7 @@ export class Hub {
     this.rt.tabs.on('tab.closed', (tabId: string) => {
       this.rt.input.dropTab(tabId);
       void this.rt.streams.stop(tabId, 'tab closed');
+      this.rt.audio.drop(tabId);
       this.cursors.delete(tabId);
       this.lastRecordedUrl.delete(tabId);
       for (const key of this.accessRequests.keys()) if (key.startsWith(`${tabId}:`)) this.accessRequests.delete(key);
@@ -177,6 +178,9 @@ export class Hub {
       this.broadcast({ type: 'browser.status', status, ...(message ? { message } : {}), restarts: this.rt.browser.restarts });
       if (status === 'running') this.broadcast({ type: 'state', state: this.state() });
     });
+
+    // Sound comes up a moment after the browser does, may not come up at all, and can break.
+    this.rt.audio.on('availability', () => this.broadcast({ type: 'state', state: this.state() }));
 
     // Browser-originated notifications that need to reach humans.
     this.rt.on('file.chooser', (p) =>
@@ -283,6 +287,7 @@ export class Hub {
   private onClose(conn: Connection): void {
     this.connections.delete(conn.id);
     this.rt.streams.unsubscribeAll(conn.id);
+    this.rt.audio.unsubscribeAll(conn.id);
     for (const tabId of conn.subscriptions) this.dropCursor(tabId, conn.userId);
     const stillHere = [...this.connections.values()].some((c) => c.userId === conn.userId);
     if (!stillHere) {
@@ -438,9 +443,22 @@ export class Hub {
       case 'tab.unsubscribe': {
         conn.subscriptions.delete(msg.tabId);
         this.rt.streams.unsubscribe(msg.tabId, conn.id);
+        this.rt.audio.unsubscribe(msg.tabId, conn.id);
         this.dropCursor(msg.tabId, conn.userId);
         conn.send({ type: 'stream.stopped', tabId: msg.tabId, reason: 'unsubscribed' });
         this.broadcastTabViewers(msg.tabId);
+        return;
+      }
+
+      case 'tab.audio': {
+        if (!msg.on) return this.rt.audio.unsubscribe(msg.tabId, conn.id);
+        if (!config.audioEnabled) return conn.fail('feature_disabled', msg.tabId);
+        if (!canViewTab(conn.user, msg.tabId)) return conn.fail('forbidden', msg.tabId);
+        // While the browser restarts no tab exists; the request is kept until they do.
+        if (this.rt.browser.isReady && !this.rt.tabs.get(msg.tabId)) return conn.fail('tab_not_found', msg.tabId);
+        void this.rt.audio
+          .subscribe(msg.tabId, conn)
+          .catch((err) => this.failAsync(conn, err, msg.type, msg.tabId));
         return;
       }
 
@@ -639,6 +657,7 @@ export class Hub {
       users: this.presence(),
       limits: { maxTabs: config.maxTabs, maxUsers: config.maxUsers, maxFps: config.maxFps },
       features: {
+        audio: this.rt.audio.available,
         clipboard: config.clipboardEnabled,
         downloads: config.downloadsEnabled,
         uploads: config.uploadsEnabled,

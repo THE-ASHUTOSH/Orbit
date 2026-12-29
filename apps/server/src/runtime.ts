@@ -16,6 +16,7 @@ import { BrowserManager } from './browser/BrowserManager.js';
 import { TabManager, type Tab } from './browser/TabManager.js';
 import { InputManager } from './browser/InputManager.js';
 import { StreamManager } from './browser/StreamManager.js';
+import { AudioManager } from './browser/AudioManager.js';
 import { CookieManager } from './browser/CookieManager.js';
 import { restoreSessionCookies } from './browser/sessionCookies.js';
 import { HealthMonitor } from './browser/HealthMonitor.js';
@@ -79,7 +80,8 @@ interface PendingChooser {
 export class Runtime extends EventEmitter {
   readonly browser = new BrowserManager();
   readonly tabs = new TabManager(this.browser);
-  readonly streams = new StreamManager(this.tabs);
+  readonly streams = new StreamManager(this.tabs, (sinkId) => this.audio.isListening(sinkId));
+  readonly audio = new AudioManager(this.tabs);
   readonly input: InputManager;
   readonly cookies = new CookieManager(() => this.browser.cdp);
   readonly health = new HealthMonitor(this.browser);
@@ -112,6 +114,7 @@ export class Runtime extends EventEmitter {
           // start screencasts against the dead sessions of the old browser.
           await this.tabs.attach(cdp);
           this.streams.attach(cdp);
+          this.audio.attach(cdp);
           this.health.start();
         } finally {
           // Announce 'running' only now, when a subscribe can actually succeed.

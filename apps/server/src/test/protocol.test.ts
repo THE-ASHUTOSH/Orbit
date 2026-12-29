@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   ClientMessage,
   colorForIndex,
+  decodeAudio,
   decodeFrame,
+  encodeAudio,
   encodeFrame,
+  nextStart,
   permits,
   USER_COLORS,
   userColor,
@@ -107,4 +110,23 @@ test('protocol: every user in a group gets a distinguishable colour', () => {
 
   assert.equal(colorForIndex(0), colorForIndex(0), 'stable');
   assert.equal(colorForIndex(-5), USER_COLORS[0], 'out-of-range index is clamped');
+});
+
+test('protocol: sound packets round-trip and are never mistaken for pictures', () => {
+  const header = { tabId: 'tab_01ABC', capturedAt: 1_700_000_000_000 };
+  const pcm = new Uint8Array(new Int16Array([0, 1000, -1000, 32767]).buffer);
+  const packet = encodeAudio(header, pcm).slice().buffer as ArrayBuffer;
+  const decoded = decodeAudio(packet);
+  assert.ok(decoded);
+  assert.deepEqual(decoded.header, header);
+  assert.deepEqual([...decoded.pcm], [...pcm]);
+  assert.equal(decodeFrame(packet), null);
+  assert.equal(decodeAudio(encodeFrame({} as FrameHeader, pcm).slice().buffer as ArrayBuffer), null);
+});
+
+test('protocol: sound is played on time, after a cushion, and never far behind', () => {
+  assert.equal(nextStart(10, 10.1), 10.1, 'on time: straight after the previous piece');
+  assert.equal(nextStart(10, 9), 10.12, 'ran dry: rebuild a 120 ms cushion');
+  assert.equal(nextStart(10, 10.24), 10.24, 'a little uneven is normal');
+  assert.equal(nextStart(10, 10.3), 10.12, 'more than 250 ms behind: skip forward');
 });

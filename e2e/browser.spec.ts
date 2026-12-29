@@ -691,6 +691,76 @@ test.describe('orbit UI', () => {
     await expect(page.getByRole('status', { name: 'Loading' })).toHaveCount(0);
   });
 
+  test('the speaker button plays the tab being looked at, and only when asked', async ({ page }) => {
+    // What this page asks the server for, and how loud the sound it plays is.
+    const asked: { tabId: string; on: boolean }[] = [];
+    page.on('websocket', (ws) =>
+      ws.on('framesent', ({ payload }) => {
+        if (String(payload).includes('"tab.audio"')) asked.push(JSON.parse(String(payload)));
+      }),
+    );
+    await page.addInitScript(() => {
+      const w = window as unknown as { played: number[] };
+      w.played = [];
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        w.played.push(this.buffer!.getChannelData(0).reduce((m, v) => Math.max(m, Math.abs(v)), 0));
+        return start.apply(this, args);
+      };
+    });
+    /** Loudest piece of sound played in the next 700 ms. */
+    const loudness = () =>
+      page.evaluate(async () => {
+        const w = window as unknown as { played: number[] };
+        w.played = [];
+        await new Promise((r) => setTimeout(r, 700));
+        return Math.max(0, ...w.played);
+      });
+
+    await signIn(page);
+    const tabs = page.locator('div[title*="tab_"]');
+    const before = await tabs.count();
+    await page.getByRole('button', { name: 'New tab' }).click();
+    await expect(tabs).toHaveCount(before + 1);
+    const bar = await addressBar(page);
+    await bar.fill(`${REMOTE_SELFTEST}?tone=440`);
+    await bar.press('Enter');
+
+    const speakerOn = page.getByRole('button', { name: 'Turn sound on' });
+    const speakerOff = page.getByRole('button', { name: 'Turn sound off' });
+    await expect(speakerOn).toBeVisible();
+    expect(await loudness()).toBe(0);
+    expect(asked, 'sound is off until somebody clicks').toEqual([]);
+
+    await speakerOn.click();
+    await expect(speakerOff).toBeVisible();
+    await expect.poll(loudness, { timeout: 20_000 }).toBeGreaterThan(0.1);
+    const first = asked.at(-1)!;
+    expect(first.on).toBe(true);
+
+    // A new, silent tab: the sound moves with the person, so this one is quiet.
+    await page.getByRole('button', { name: 'New tab' }).click();
+    await expect(tabs).toHaveCount(before + 2);
+    await expect.poll(() => asked.at(-1)).toMatchObject({ on: true });
+    await expect.poll(() => asked.at(-1)!.tabId).not.toBe(first.tabId);
+    expect(asked.at(-2)).toEqual({ type: 'tab.audio', tabId: first.tabId, on: false });
+    await expect.poll(loudness).toBe(0);
+
+    // And back again, without another click on the speaker.
+    await tabs.nth(before).click();
+    await expect.poll(loudness, { timeout: 20_000 }).toBeGreaterThan(0.1);
+
+    await speakerOff.click();
+    await expect(speakerOn).toBeVisible();
+    await expect.poll(loudness).toBe(0);
+
+    for (const left of [before + 1, before]) {
+      await tabs.last().hover();
+      await tabs.last().getByRole('button', { name: 'Close tab' }).click();
+      await expect(tabs).toHaveCount(left);
+    }
+  });
+
   test('rejects a bad password without revealing whether the user exists', async ({ page }) => {
     await page.goto('/');
     await page.getByLabel('Username').fill('definitely-not-a-user');

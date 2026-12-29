@@ -20,6 +20,7 @@ import {
   type ConnectionStatus,
   type LatencySample,
 } from "./lib/socket";
+import { TabAudio } from "./lib/audio";
 import { Login } from "./components/Login";
 import { TabBar } from "./components/TabBar";
 import { Toolbar } from "./components/Toolbar";
@@ -71,6 +72,9 @@ function Workspace({
   onSignedOut: () => void;
 }) {
   const socket = useMemo(() => new BrowserSocket(), []);
+  const audio = useMemo(() => new TabAudio(), []);
+  /** Off until clicked, on every visit, and only for this person. */
+  const [sound, setSound] = useState(false);
   const [state, setState] = useState<BrowserState | null>(null);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<
@@ -402,6 +406,27 @@ function Workspace({
   useEffect(() => {
     if (status === "unauthorized") onSignedOut();
   }, [status, onSignedOut]);
+
+  /** Hear the tab being looked at: follows tab switches and reconnects. */
+  useEffect(() => {
+    if (!sound || !activeTabId || status !== "open") return;
+    audio.start(activeTabId);
+    socket.onSound = (header, pcm) => audio.push(header, pcm);
+    socket.send({ type: "tab.audio", tabId: activeTabId, on: true });
+    return () => {
+      socket.onSound = null;
+      socket.send({ type: "tab.audio", tabId: activeTabId, on: false });
+    };
+  }, [sound, activeTabId, status, socket, audio]);
+  useEffect(() => () => audio.stop(), [audio]);
+
+  const toggleSound = () => {
+    // Started here and not only in the effect above: browsers allow sound only
+    // from inside the click itself.
+    if (sound) audio.stop();
+    else if (activeTabId) audio.start(activeTabId);
+    setSound(!sound);
+  };
 
   /**
    * Keep the stream's shape matching the stage.
@@ -745,6 +770,8 @@ function Workspace({
         bookmarked={bookmarked}
         canBookmark={canCreate}
         onToggleBookmark={toggleBookmark}
+        sound={state?.features.audio ? sound : null}
+        onToggleSound={toggleSound}
         ownerName={
           // Only worth offering when asking could actually change something.
           !canControl && ownerOf(activeTab) && role !== "viewer"

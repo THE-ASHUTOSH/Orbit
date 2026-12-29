@@ -262,7 +262,7 @@ test('orbit: end to end', async (t) => {
   t.after(async () => {
     await server.shutdown('test complete');
     pageServer.close();
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // Windows lets go of files late
   });
 
   await waitFor('chromium running', () => server.rt.browser.isReady, 45_000);

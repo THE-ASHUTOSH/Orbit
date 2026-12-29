@@ -183,6 +183,12 @@ asks for, which means it can see every user's session. So:
   installed set, so nothing left in the profile from an earlier run loads
   unnoticed.
 
+Orbit also loads one extension of its own, `apps/server/audio-extension`, which
+records tab sound. It is the only one allowed to record without a click
+(`--allowlisted-extension-id`), it accepts no messages from pages or other
+extensions, and it exposes no files to pages. Whoever may watch a tab may hear it.
+`AUDIO_ENABLED=false` keeps it from loading at all.
+
 ## CSRF and origin
 
 Browsers do not apply same-origin to WebSockets and do send cookies on

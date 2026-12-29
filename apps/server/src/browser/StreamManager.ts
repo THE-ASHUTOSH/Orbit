@@ -27,6 +27,11 @@ export interface FrameSink {
   isOpen(): boolean;
 }
 
+// ponytail: enough for ordinary pages. When one picture alone takes longer to send
+// than the sound cushion (100 KB+ frames below ~8 Mbps), sound still breaks up;
+// lower STREAM_QUALITY there, or grow the client's cushion after repeated gaps.
+const LISTENING_BACKPRESSURE_BYTES = 16 * 1024;
+
 interface StreamState {
   tabId: string;
   sinks: Map<string, FrameSink>;
@@ -45,7 +50,11 @@ export class StreamManager {
   private windowStart = Date.now();
   private lastRates = { fps: 0, bps: 0 };
 
-  constructor(private readonly tabs: TabManager) {}
+  constructor(
+    private readonly tabs: TabManager,
+    /** Is this sink also being sent sound? */
+    private readonly isListening: (sinkId: string) => boolean = () => false,
+  ) {}
 
   attach(cdp: CdpConnection): void {
     this.cdp = cdp;
@@ -288,7 +297,10 @@ export class StreamManager {
       // Backpressure: a client that cannot keep up gets the NEXT frame instead
       // of an ever-growing queue of stale ones. For interactive video a dropped
       // frame is always better than a late frame.
-      if (sink.bufferedAmount() > config.backpressureBytes) {
+      // Someone who is listening gets far less picture queued: pictures refill the
+      // queue the moment there is room, and sound would find it full every time.
+      const limit = this.isListening(sink.id) ? LISTENING_BACKPRESSURE_BYTES : config.backpressureBytes;
+      if (sink.bufferedAmount() > limit) {
         this.droppedFrames++;
         continue;
       }

@@ -11,6 +11,9 @@ interface Props {
   bookmarked: boolean;
   canBookmark: boolean;
   onToggleBookmark: () => void;
+  /** Whether this person hears the tab, or null when the server has no sound. */
+  sound: boolean | null;
+  onToggleSound: () => void;
   /** Set when this tab belongs to someone else and control could be asked for. */
   ownerName: string | null;
   requestPending: boolean;
@@ -28,6 +31,8 @@ export const Toolbar = forwardRef<HTMLInputElement, Props>(function Toolbar(
     bookmarked,
     canBookmark,
     onToggleBookmark,
+    sound,
+    onToggleSound,
     ownerName,
     requestPending,
     onRequestControl,
@@ -82,6 +87,16 @@ export const Toolbar = forwardRef<HTMLInputElement, Props>(function Toolbar(
       >
         {bookmarked ? '★' : '☆'}
       </button>
+
+      {sound !== null && (
+        <ToolButton
+          label={sound ? 'Turn sound off' : 'Turn sound on'}
+          disabled={!tab}
+          onClick={onToggleSound}
+        >
+          {sound ? '🔊' : '🔇'}
+        </ToolButton>
+      )}
 
       {/* Only present when zoom is not 100%, the way a browser surfaces it -
           and clicking it puts you back to 100%. */}

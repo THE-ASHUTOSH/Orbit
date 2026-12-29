@@ -68,6 +68,8 @@ COPY --from=build /build/packages/protocol/dist ./packages/protocol/dist
 COPY --from=build /build/packages/protocol/package.json ./packages/protocol/package.json
 COPY --from=build /build/apps/server/dist ./apps/server/dist
 COPY --from=build /build/apps/server/package.json ./apps/server/package.json
+# Loaded into Chromium to record tab sound (browser/AudioManager.ts).
+COPY apps/server/audio-extension ./apps/server/audio-extension
 COPY --from=build /build/apps/web/dist ./web
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

@@ -138,6 +138,20 @@ that grants clipboard write access (Safari and Firefox are stricter than
 Chromium, and some browsers require a user gesture). Paste into the viewport
 always works: it is sent as text and inserted server-side.
 
+## No sound
+
+- **No speaker button:** the server has no sound. Either `AUDIO_ENABLED=false`, or
+  Orbit runs outside Docker with Google Chrome, which refuses the extension that
+  records tabs - the log says `sound is off`. Point `CHROMIUM_PATH` at Chromium.
+- **The button disappeared while Orbit was running:** the sound extension crashed.
+  An admin can restart the browser from the Admin panel to get it back.
+- **Silent only on an iPhone:** check the ring/silent switch on its side.
+- **Sound breaks up on a slow connection:** lower `STREAM_QUALITY` or `MAX_FPS`, so
+  the picture leaves room for it.
+- **Speaker is on but silent:** open `http://127.0.0.1:3030/selftest?tone=440` *in
+  Orbit's address bar* (with your `APP_PORT` when running outside Docker). If you hear
+  a note, Orbit is fine and the page is silent or muted.
+
 ## A page shows a dialog and freezes
 
 `alert()`, `confirm()` and `prompt()` block the renderer, which would freeze the

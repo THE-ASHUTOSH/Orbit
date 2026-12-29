@@ -291,6 +291,15 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
       // tell "page JS is not running" apart from "frames are not arriving".
       if (i % 10 === 0) document.title = (p.value ? 'pasted:' + p.value + ' ' : '') + 'self-test ' + i;
     }, 33);
+    // ?tone=440 also plays a note, to check sound without needing the Internet.
+    var hz = Number(new URLSearchParams(location.search).get('tone'));
+    if (hz) {
+      var a = new AudioContext(), o = a.createOscillator(), g = a.createGain();
+      o.frequency.value = hz;
+      g.gain.value = 0.2;
+      o.connect(g).connect(a.destination);
+      o.start();
+    }
   </script>
 </body></html>`);
   };
