@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # not -latest: Playwright 1.59 has no Chromium for newer ones
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
