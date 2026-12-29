@@ -671,6 +671,48 @@ test.describe('orbit UI', () => {
     await expect(tabs).toHaveCount(before);
   });
 
+  test('with two windows of one person open, the tab fits the one in use', async ({ page, context }) => {
+    // Playwright tells every page it is focused, so say here which one is.
+    const use = async (inUse: Page, other: Page) => {
+      const focus = (focused: boolean) => {
+        document.hasFocus = () => focused;
+        window.dispatchEvent(new Event(focused ? 'focus' : 'blur'));
+      };
+      await other.evaluate(focus, false);
+      await inUse.evaluate(focus, true);
+    };
+    /** Height / width: of the picture, and of the room this window has for it. */
+    const shapes = (p: Page) =>
+      p.evaluate(() => {
+        const canvas = document.querySelector('canvas')!;
+        const room = document.querySelector('main')!;
+        return Math.abs(canvas.height / canvas.width - room.clientHeight / room.clientWidth);
+      });
+    const fits = (p: Page) => expect.poll(() => shapes(p), { timeout: 8_000 }).toBeLessThan(0.03);
+
+    await signIn(page);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const short = await context.newPage();
+    await short.setViewportSize({ width: 1280, height: 500 });
+    await signIn(short);
+    const tabs = page.locator('div[title*="tab_"]');
+    const before = await tabs.count();
+
+    // Both windows follow the new tab, and both ask for their own shape.
+    await use(short, page);
+    await short.getByRole('button', { name: 'New tab' }).click();
+    await expect(tabs).toHaveCount(before + 1);
+    await fits(short);
+    await use(page, short);
+    await fits(page);
+    await use(short, page);
+    await fits(short);
+
+    await tabs.last().hover();
+    await tabs.last().getByRole('button', { name: 'Close tab' }).click();
+    await expect(tabs).toHaveCount(before);
+  });
+
   test('a loading tab says so, in the tab strip and over the page', async ({ page }) => {
     await signIn(page);
     const bar = await addressBar(page);

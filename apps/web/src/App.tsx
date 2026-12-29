@@ -438,9 +438,11 @@ function Workspace({
    * resizes for free.
    *
    * Only while nobody else is on the tab - the viewport is shared, and reshaping
-   * it under someone else mid-sentence would be rude.
+   * it under someone else mid-sentence would be rude. The same person may have
+   * several windows on it, though: the one they are using decides, or a smaller
+   * window in the background leaves this one with black bars.
    */
-  const lastSent = useRef({ width: 0, height: 0 });
+  const lastSent = useRef({ tabId: "", width: 0, height: 0 });
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -449,24 +451,32 @@ function Workspace({
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const tab = state?.tabs.find((t) => t.tabId === activeRef.current);
-        if (!tab || tab.viewers.length > 1) return;
+        if (!tab || tab.viewers.length > 1 || !document.hasFocus()) return;
         const area = viewportArea();
         // Ignore sub-pixel churn so this cannot oscillate.
         if (
+          tab.tabId === lastSent.current.tabId &&
           Math.abs(area.width - lastSent.current.width) < 8 &&
           Math.abs(area.height - lastSent.current.height) < 8
         )
           return;
-        lastSent.current = area;
+        lastSent.current = { tabId: tab.tabId, ...area };
         socket.send({ type: "tab.resize", tabId: tab.tabId, ...area });
       }, 350);
     };
     const ro = new ResizeObserver(sync);
     ro.observe(el);
+    const onFocus = () => {
+      // Another window may have reshaped the tab meanwhile.
+      lastSent.current = { tabId: "", width: 0, height: 0 };
+      sync();
+    };
+    window.addEventListener("focus", onFocus);
     sync();
     return () => {
       window.clearTimeout(timer);
       ro.disconnect();
+      window.removeEventListener("focus", onFocus);
     };
   }, [socket, state?.tabs, viewportArea]);
 
