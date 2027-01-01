@@ -80,10 +80,10 @@ export function ZoomControl({ zoom, canControl, width, height, onZoom }: Props) 
   };
 
   return (
-    <div className="px-3 py-2">
+    <div className="px-2.5 pb-2 text-sm">
       <div className="flex items-baseline justify-between">
-        <span className="font-medium text-ink">Zoom</span>
-        <span className="font-mono text-[10px] text-ink-3" title="Streamed resolution at this zoom">
+        <span className="text-[14.5px] font-semibold">Zoom</span>
+        <span className="text-[13px] tabular-nums text-ink-2" title="Streamed resolution at this zoom">
           {width}×{height}
         </span>
       </div>
@@ -138,7 +138,7 @@ export function ZoomControl({ zoom, canControl, width, height, onZoom }: Props) 
                 e.currentTarget.blur();
               }
             }}
-            className="w-full rounded border border-line-2 bg-surface px-2 py-1 text-center tabular-nums outline-none focus:border-sky-500 disabled:opacity-40"
+            className="field h-8! text-center tabular-nums"
           />
         </form>
 
@@ -150,7 +150,7 @@ export function ZoomControl({ zoom, canControl, width, height, onZoom }: Props) 
           onClick={() => commit(100)}
           disabled={!canControl || applied === 100}
           title="Reset zoom to 100%"
-          className="rounded px-2 py-1 text-[11px] text-ink-2 hover:bg-elev disabled:opacity-30 disabled:hover:bg-transparent"
+          className="txt px-2!"
         >
           Reset
         </button>
@@ -166,17 +166,17 @@ export function ZoomControl({ zoom, canControl, width, height, onZoom }: Props) 
         aria-label="Zoom"
         aria-valuetext={`${pending} percent`}
         onChange={(e) => glide(Number(e.target.value))}
-        className="mt-2 w-full accent-sky-500 disabled:opacity-40"
+        className="mt-2 w-full accent-ink disabled:opacity-40"
       />
 
-      <div className="mt-1.5 flex flex-wrap gap-1">
+      <div className="mt-1 flex justify-between">
         {PRESETS.map((p) => (
           <button
             key={p}
             onClick={() => commit(p)}
             disabled={!canControl}
-            className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
-              applied === p ? 'bg-sky-600 text-white' : 'text-ink-2 hover:bg-elev'
+            className={`rounded-md px-1 py-0.5 text-[13px] tabular-nums ${
+              applied === p ? 'bg-ink text-(--on)' : 'text-ink-2 hover:bg-elev'
             } disabled:opacity-40`}
           >
             {p}%
@@ -210,7 +210,7 @@ const Step = ({
     disabled={disabled}
     title={label}
     aria-label={label}
-    className="size-7 shrink-0 rounded border border-line-2 text-sm leading-none hover:bg-elev disabled:opacity-30"
+    className="ib size-8! text-lg leading-none"
   >
     {children}
   </button>

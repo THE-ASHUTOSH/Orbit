@@ -6,14 +6,19 @@
  */
 import { forwardRef, useEffect, useRef, useState } from 'react';
 import { api, type Suggestion } from '../lib/api';
+import { Icon, hostOf } from './ui';
 
 interface Props {
   url: string;
+  isPrivate: boolean;
   disabled: boolean;
   onNavigate: (url: string) => void;
 }
 
-export const AddressBar = forwardRef<HTMLInputElement, Props>(function AddressBar({ url, disabled, onNavigate }, ref) {
+export const AddressBar = forwardRef<HTMLInputElement, Props>(function AddressBar(
+  { url, isPrivate, disabled, onNavigate },
+  ref,
+) {
   const [value, setValue] = useState('');
   const [editing, setEditing] = useState(false);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
@@ -49,16 +54,17 @@ export const AddressBar = forwardRef<HTMLInputElement, Props>(function AddressBa
   };
 
   return (
-    <div className="relative flex-1">
+    <div className="relative min-w-0 flex-1">
       <form
+        className="url"
         onSubmit={(e) => {
           e.preventDefault();
           go(highlight >= 0 && suggestions[highlight] ? suggestions[highlight]!.url : value);
         }}
       >
+        <Icon name={isPrivate ? 'lock' : 'globe'} />
         <input
           ref={ref}
-          className="w-full rounded-full border border-line-2 bg-surface px-3 py-1.5 text-xs outline-none focus:border-sky-500 disabled:opacity-60"
           value={value}
           disabled={disabled}
           placeholder={disabled ? 'View only' : 'Search or enter address'}
@@ -103,7 +109,7 @@ export const AddressBar = forwardRef<HTMLInputElement, Props>(function AddressBa
       </form>
 
       {editing && suggestions.length > 0 && (
-        <ul className="absolute left-0 right-0 top-8 z-40 overflow-hidden rounded-md border border-line-2 bg-panel py-1 shadow-2xl">
+        <ul className="menu inset-x-1.5! w-auto! origin-top!">
           {suggestions.map((s, i) => (
             <li key={s.url}>
               <button
@@ -114,13 +120,11 @@ export const AddressBar = forwardRef<HTMLInputElement, Props>(function AddressBa
                   go(s.url);
                 }}
                 onMouseEnter={() => setHighlight(i)}
-                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs ${
-                  i === highlight ? 'bg-elev' : ''
-                }`}
+                className={`menu-item ${i === highlight ? 'bg-elev' : ''}`}
               >
-                <span className="w-3 shrink-0 text-[10px] text-ink-3">{s.kind === 'bookmark' ? '★' : '↻'}</span>
+                <Icon name={s.kind === 'bookmark' ? 'star' : 'clock'} />
                 <span className="min-w-0 flex-1 truncate">{s.title || s.url}</span>
-                <span className="max-w-[40%] shrink-0 truncate text-[10px] text-ink-3">{hostOf(s.url)}</span>
+                <span className="max-w-[40%] shrink-0 truncate text-[13px] font-normal text-ink-2">{hostOf(s.url)}</span>
               </button>
             </li>
           ))}
@@ -129,11 +133,3 @@ export const AddressBar = forwardRef<HTMLInputElement, Props>(function AddressBa
     </div>
   );
 });
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return '';
-  }
-}

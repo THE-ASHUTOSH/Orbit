@@ -133,6 +133,15 @@ export const TabCreateMessage = z.object({
   type: z.literal('tab.create'),
   url: z.string().max(2048).optional(),
   label: z.string().max(120).optional(),
+  /** Private from the start, so its address is never shown to anyone else. */
+  private: z.boolean().optional(),
+});
+
+/** Hide a tab from everyone else, or show it again. Only its owner may. */
+export const TabPrivateMessage = z.object({
+  type: z.literal('tab.private'),
+  tabId: TabId,
+  on: z.boolean(),
 });
 
 export const TabCloseMessage = z.object({ type: z.literal('tab.close'), tabId: TabId });
@@ -233,6 +242,7 @@ export const ClientMessage = z.discriminatedUnion('type', [
   UnsubscribeTabMessage,
   TabAudioMessage,
   TabCreateMessage,
+  TabPrivateMessage,
   TabCloseMessage,
   TabNavigateMessage,
   TabActionMessage,
@@ -279,6 +289,11 @@ export interface TabInfo {
    * watches unless granted otherwise.
    */
   ownerId: string | null;
+  /**
+   * Only the owner can see this tab. An admin is told it exists and whose it is,
+   * with the name, address and viewers left blank; nobody else hears of it.
+   */
+  private: boolean;
   /** Users currently subscribed to this tab. */
   viewers: string[];
 }

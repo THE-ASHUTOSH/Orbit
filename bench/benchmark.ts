@@ -25,8 +25,9 @@ const DURATION_S = Number(process.env.DURATION ?? 30);
 const USERNAME = process.env.BENCH_USER ?? process.env.ADMIN_USERNAME ?? 'admin';
 const PASSWORD = process.env.BENCH_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'changeme';
 // Defaults to the server's own animated self-test page: no Internet needed,
-// and a repaint every frame, which is the heaviest case for the stream.
-const TARGET_URL = process.env.BENCH_TARGET ?? `${BASE_URL}/selftest`;
+// and a repaint every frame, which is the heaviest case for the stream. The address is
+// the shared browser's own machine, the only place that page opens without signing in.
+const TARGET_URL = process.env.BENCH_TARGET ?? 'http://127.0.0.1:3030/selftest';
 const INPUT_INTERVAL_MS = Number(process.env.INPUT_INTERVAL ?? 250);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

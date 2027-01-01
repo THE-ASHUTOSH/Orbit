@@ -113,6 +113,13 @@ const EDIT_COMMANDS: Record<string, string> = {
  * `key` is the DOM key value, `code` the physical key. `modifiers` is the
  * Chromium bitmask (alt=1 ctrl=2 meta=4 shift=8).
  */
+/**
+ * Ctrl+Shift+T. Chromium answers it by reopening whatever closed last, and it does
+ * not know whose that was, so it must never be passed on.
+ */
+export const isReopenChord = (m: { key: string; code: string; modifiers: number }) =>
+  (m.modifiers & 8) !== 0 && (m.modifiers & (2 | 4)) !== 0 && (m.code === 'KeyT' || m.key.toUpperCase() === 'T');
+
 export function toCdpKeyEvent(input: {
   event: 'keydown' | 'keyup';
   key: string;

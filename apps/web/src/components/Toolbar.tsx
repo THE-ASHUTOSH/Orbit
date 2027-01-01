@@ -1,6 +1,7 @@
 import { forwardRef } from 'react';
-import type { TabInfo } from '@orbit/protocol';
+import type { TabInfo, UserInfo } from '@orbit/protocol';
 import { AddressBar } from './AddressBar';
+import { Avatar, Icon, type IconName } from './ui';
 
 interface Props {
   tab: TabInfo | null;
@@ -14,10 +15,13 @@ interface Props {
   /** Whether this person hears the tab, or null when the server has no sound. */
   sound: boolean | null;
   onToggleSound: () => void;
-  /** Set when this tab belongs to someone else and control could be asked for. */
-  ownerName: string | null;
+  /** Whose tab this is, when it is somebody else's and not under your control. */
+  owner: Pick<UserInfo, 'displayName' | 'color'> | null;
+  canAsk: boolean;
   requestPending: boolean;
   onRequestControl: () => void;
+  side: boolean;
+  onToggleSide: () => void;
   onNavigate: (url: string) => void;
   onAction: (action: 'reload' | 'back' | 'forward' | 'stop' | 'duplicate') => void;
 }
@@ -33,109 +37,111 @@ export const Toolbar = forwardRef<HTMLInputElement, Props>(function Toolbar(
     onToggleBookmark,
     sound,
     onToggleSound,
-    ownerName,
+    owner,
+    canAsk,
     requestPending,
     onRequestControl,
+    side,
+    onToggleSide,
     onNavigate,
     onAction,
   },
   addressRef,
 ) {
   const disabled = !tab || !canControl;
+  const zoom = Math.round((tab?.zoom ?? 1) * 100);
 
   return (
-    <div className="flex items-center gap-1.5 border-b border-line bg-panel px-2 py-1.5">
-      <ToolButton label="Back" disabled={disabled || !tab?.canGoBack} onClick={() => onAction('back')}>
-        ←
-      </ToolButton>
-      <ToolButton label="Forward" disabled={disabled || !tab?.canGoForward} onClick={() => onAction('forward')}>
-        →
-      </ToolButton>
-      <ToolButton
+    <div className="bar">
+      <IconButton icon="back" label="Back" disabled={disabled || !tab.canGoBack} onClick={() => onAction('back')} />
+      <IconButton
+        icon="fwd"
+        label="Forward"
+        className="wide-only"
+        disabled={disabled || !tab.canGoForward}
+        onClick={() => onAction('forward')}
+      />
+      <IconButton
+        icon={tab?.loading ? 'x' : 'load'}
         label={tab?.loading ? 'Stop' : 'Reload'}
         disabled={disabled}
         onClick={() => onAction(tab?.loading ? 'stop' : 'reload')}
-      >
-        {tab?.loading ? '×' : '⟳'}
-      </ToolButton>
+      />
 
-      <AddressBar ref={addressRef} url={tab?.url ?? ''} disabled={disabled} onNavigate={onNavigate} />
+      <AddressBar
+        ref={addressRef}
+        url={tab?.url ?? ''}
+        isPrivate={!!tab?.private}
+        disabled={disabled}
+        onNavigate={onNavigate}
+      />
 
       {/* Someone else's tab: say whose, and offer to ask them. */}
-      {ownerName && (
-        <button
-          onClick={onRequestControl}
-          disabled={requestPending}
-          title={`${ownerName} owns this tab - ask for control of it`}
-          // Stable name, changing text: the label is what this button *is*, and
-          // "waiting for an answer" is a state of it, not a different control.
-          aria-label={`Ask ${ownerName} for control`}
-          className="shrink-0 rounded-full border border-line-2 px-2 py-0.5 text-[11px] text-ink-2 hover:bg-elev disabled:opacity-50"
-        >
-          {requestPending ? `Asked ${ownerName}…` : `Ask ${ownerName} for control`}
+      {owner && (
+        <div className="watching">
+          <Avatar name={owner.displayName} color={owner.color} />
+          <span>Watching {owner.displayName}'s tab</span>
+          {canAsk && (
+            <button
+              onClick={onRequestControl}
+              disabled={requestPending}
+              // Stable name, changing text: the label is what this button *is*, and
+              // "waiting for an answer" is a state of it, not a different control.
+              aria-label={`Ask ${owner.displayName} for control`}
+            >
+              {requestPending ? `Asked ${owner.displayName}` : 'Ask for control'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Only when zoom is not 100%, the way a browser shows it. */}
+      {zoom !== 100 && (
+        <button className="txt tabular-nums" onClick={onResetZoom} disabled={!canControl} title="Reset zoom to 100%">
+          {zoom}%
         </button>
       )}
 
-      <button
-        onClick={onToggleBookmark}
+      <IconButton
+        icon={side ? 'rowtabs' : 'sidebar'}
+        label={side ? 'Put tabs on top' : 'Put tabs on the left'}
+        className="wide-only"
+        onClick={onToggleSide}
+      />
+      <IconButton
+        icon="star"
+        label={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
+        className={bookmarked ? 'filled' : ''}
         disabled={!tab || !canBookmark}
-        title={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
-        aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
-        className={`size-7 shrink-0 rounded text-sm hover:bg-elev disabled:opacity-30 ${
-          bookmarked ? 'text-amber-400' : 'text-ink-2'
-        }`}
-      >
-        {bookmarked ? '★' : '☆'}
-      </button>
-
+        onClick={onToggleBookmark}
+      />
       {sound !== null && (
-        <ToolButton
+        <IconButton
+          icon={sound ? 'vol' : 'mute'}
           label={sound ? 'Turn sound off' : 'Turn sound on'}
           disabled={!tab}
           onClick={onToggleSound}
-        >
-          {sound ? '🔊' : '🔇'}
-        </ToolButton>
+        />
       )}
-
-      {/* Only present when zoom is not 100%, the way a browser surfaces it -
-          and clicking it puts you back to 100%. */}
-      {tab && Math.round((tab.zoom ?? 1) * 100) !== 100 && (
-        <button
-          onClick={onResetZoom}
-          disabled={!canControl}
-          title={`Zoom ${Math.round((tab.zoom ?? 1) * 100)}% - click to reset to 100%`}
-          className="shrink-0 rounded border border-line-2 px-1.5 py-0.5 text-[11px] tabular-nums text-ink-2 hover:bg-elev disabled:opacity-40"
-        >
-          {Math.round((tab.zoom ?? 1) * 100)}%
-        </button>
-      )}
-
       {menu}
     </div>
   );
 });
 
-function ToolButton({
-  children,
+const IconButton = ({
+  icon,
   label,
+  className = '',
   disabled,
   onClick,
 }: {
-  children: React.ReactNode;
+  icon: IconName;
   label: string;
+  className?: string;
   disabled?: boolean;
   onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      title={label}
-      aria-label={label}
-      className="size-7 shrink-0 rounded text-sm text-ink-2 hover:bg-elev disabled:opacity-30"
-    >
-      {children}
-    </button>
-  );
-}
+}) => (
+  <button className={`ib ${className}`} onClick={onClick} disabled={disabled} title={label} aria-label={label}>
+    <Icon name={icon} />
+  </button>
+);

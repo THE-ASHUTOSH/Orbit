@@ -443,9 +443,9 @@ export function Viewport({
             role="progressbar"
             aria-label="Page loading"
             aria-busy="true"
-            className="pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden bg-sky-400/20"
+            className="pointer-events-none absolute inset-x-0 top-0 z-30 h-[3px] overflow-hidden bg-ink/15"
           >
-            <div className="h-full w-1/3 animate-[orbit-loading_1.1s_ease-in-out_infinite] bg-sky-400" />
+            <div className="h-full w-1/3 animate-[orbit-loading_1.1s_ease-in-out_infinite] bg-ink" />
           </div>
         )}
 
@@ -455,9 +455,9 @@ export function Viewport({
           <button
             onClick={onReleaseCapture}
             title={`Release the keyboard (${altChord('K')})`}
-            className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full border border-line-2 bg-panel/90 px-3 py-1 text-[11px] text-ink-2 shadow-lg backdrop-blur hover:bg-elev"
+            className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full border border-line bg-panel px-4 py-1.5 text-sm font-semibold shadow-lg hover:bg-elev"
           >
-            ⌨ Keyboard captured{captured === 'partial' ? ' (partly)' : ''} · {altChord('K')} to release
+            Keyboard captured{captured === 'partial' ? ' (partly)' : ''}, {altChord('K')} to release
           </button>
         )}
 
@@ -472,7 +472,7 @@ export function Viewport({
               <path d="M2 1 L2 18 L6.5 13.5 L9.5 21 L12.5 19.5 L9.5 12.5 L15 12.5 Z" fill={c.color} stroke="black" strokeWidth="1.2" />
             </svg>
             <span
-              className="ml-3 -mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium text-black shadow"
+              className="ml-3 -mt-1 inline-block rounded-full px-2 py-0.5 text-xs font-bold text-[#1b1b1b] shadow"
               style={{ background: c.color }}
             >
               {c.displayName}
@@ -481,13 +481,8 @@ export function Viewport({
         ))}
 
         {!hasFrame && (
-          <div className="absolute inset-0 flex items-center justify-center bg-panel/90 text-sm text-ink-2">
-            <span className="animate-pulse">Waiting for the first frame…</span>
-          </div>
-        )}
-        {!canControl && hasFrame && (
-          <div className="pointer-events-none absolute right-3 top-3 rounded bg-amber-500/90 px-2 py-1 text-[11px] font-semibold text-black">
-            VIEW ONLY
+          <div className="absolute inset-0 flex items-center justify-center bg-panel text-ink-2">
+            <span className="animate-pulse">Opening the page…</span>
           </div>
         )}
       </div>

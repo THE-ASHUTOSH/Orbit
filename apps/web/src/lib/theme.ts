@@ -29,6 +29,9 @@ function apply(choice: ThemeChoice) {
   else root.setAttribute('data-theme', choice);
 }
 
+// Before the first render, so every page opens in the chosen theme.
+apply(read());
+
 export function useTheme(): { theme: ThemeChoice; cycle: () => void } {
   const [theme, setTheme] = useState<ThemeChoice>(read);
 

@@ -79,7 +79,11 @@ same time, each in their own tabs.
 
 Roles: `admin` manages everything, `user` browses and opens tabs, `viewer` only
 watches. By default a tab belongs to whoever opened it — others can watch it and
-ask for control from the toolbar.
+ask for control from the toolbar. Its owner can also make it **private**, so nobody
+else sees it at all.
+
+Or do it in the app: admins have a **dashboard** at `/admin` for people, tabs,
+activity, signed-in devices, extensions and restarting the browser.
 
 ### That is it
 
@@ -354,7 +358,8 @@ opens an extension's popup or options page. Admins install by pasting a **Chrome
 Web Store** URL or id — Orbit fetches the `.crx` from Google's update service,
 unwraps it and unpacks it — or by uploading a `.zip` (`./orbit ext add`) for
 anything not on the store. Extension pages open as tabs, because an extension
-popup is a native window that a screencast cannot see. Nothing is
+popup is a native window that a screencast cannot see. Installing is in the
+dashboard, under **Browser**. Nothing is
 signature-verified: an extension runs in the shared browser with the permissions
 its manifest asks for, so installs are admin-only, audited, and the panel lists
 those permissions.
@@ -367,7 +372,7 @@ The remote browser has no access to your filesystem — this is the bridge.
 Sources — proxied through Orbit's authentication. Admin-only, page-scoped,
 audited, and **off by default** (`DEVTOOLS_ENABLED`).
 
-**Light and dark.** Follows your OS by default; a toggle in the bar cycles
+**Light and dark.** Follows your OS by default; **⋮ → Appearance** cycles
 system → light → dark and remembers the choice.
 
 **Reconnection and crash recovery.** Heartbeats, online/idle/reconnecting states,

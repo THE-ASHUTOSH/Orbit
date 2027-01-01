@@ -96,6 +96,10 @@ export class Runtime extends EventEmitter {
       () => this.browser.cdp,
       (r) => this.hub?.onInputDispatched(r),
     );
+    this.tabs.tabInUse = () => {
+      const { tabId, at } = this.input.lastPress;
+      return Date.now() - at < 3000 ? this.tabs.get(tabId) : undefined;
+    };
     this.metrics = new Metrics(this.tabs, this.streams, this.input);
 
     this.browser.on('connected', (cdp) => {

@@ -15,7 +15,7 @@ import { encodeFrame, type FrameHeader } from '@orbit/protocol';
 import { config } from '../config.js';
 import { log } from '../log.js';
 import type { CdpConnection, CdpEvent } from './cdp.js';
-import type { Tab, TabManager } from './TabManager.js';
+import { isBrowserPage, type Tab, type TabManager } from './TabManager.js';
 
 /** A client that can receive frames. Implemented by the WebSocket connection. */
 export interface FrameSink {
@@ -128,7 +128,8 @@ export class StreamManager {
         5000,
       );
       const state = this.streams.get(tabId);
-      if (!state || !sink.isOpen()) return;
+      // The capture took a moment. They may have left, or been shut out of the tab.
+      if (!state?.sinks.has(sink.id) || !sink.isOpen() || isBrowserPage(tab.url)) return;
       const image = Buffer.from(data, 'base64');
       sink.send(
         encodeFrame(
@@ -266,7 +267,7 @@ export class StreamManager {
 
     const ack = () => this.cdp?.post('Page.screencastFrameAck', { sessionId: frameSessionId }, pageSession);
 
-    if (!state || state.sinks.size === 0) {
+    if (!state || state.sinks.size === 0 || isBrowserPage(tab.url)) {
       ack();
       return;
     }

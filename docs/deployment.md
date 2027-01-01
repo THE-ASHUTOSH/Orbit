@@ -171,9 +171,9 @@ docker compose restart app            # full restart
 docker stats orbit    # live CPU/memory
 ```
 
-Admins also get, in the UI: browser status and metrics, per-tab detail, user
-management, "restart browser" (keeps the profile), cookie domains, and the audit
-log. `POST /api/admin/browser/restart` does the same thing headlessly.
+Admins also get a dashboard at `/admin`: who is here and what they opened when,
+live numbers, people, tabs, activity, signed-in devices, extensions, website
+logins, and "Restart" for the browser (keeps the profile). `POST /api/admin/browser/restart` does the same thing headlessly.
 
 ## Internet mode
 

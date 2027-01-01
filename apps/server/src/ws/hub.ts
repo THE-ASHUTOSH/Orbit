@@ -19,24 +19,39 @@ import {
   type ErrorCode,
   type PresenceState,
   type ServerMessage,
+  type TabInfo,
   type UserInfo,
 } from '@orbit/protocol';
 import { config } from '../config.js';
 import { log } from '../log.js';
 import { id } from '../ids.js';
-import { audit, getUser, grantTab, lastClosedTab, recordVisit, touchUser, userColorIndex, type UserRow } from '../db.js';
+import {
+  audit,
+  getUser,
+  grantTab,
+  isPrivateTab,
+  lastClosedTab,
+  recordVisit,
+  setTabPrivate,
+  touchUser,
+  userColorIndex,
+  type UserRow,
+} from '../db.js';
 import { sessionFromRequest } from '../auth/session.js';
 import {
   canAdminTab,
   canCloseTab,
   canControlTab,
+  canKnowTab,
   canRenameTab,
   canViewTab,
   effectivePermission,
   roleCan,
 } from '../auth/permissions.js';
 import { isOriginAllowed } from '../api/origin.js';
-import { viewportFor } from '../browser/TabManager.js';
+import { closeDevtoolsShutOut } from '../api/devtools.js';
+import { isReopenChord } from '../browser/keymap.js';
+import { viewportFor, type Tab } from '../browser/TabManager.js';
 import type { Runtime } from '../runtime.js';
 import type { FrameSink } from '../browser/StreamManager.js';
 
@@ -51,6 +66,7 @@ const ACCESS_REQUEST_COOLDOWN_MS = 30_000;
 class Connection implements FrameSink {
   readonly id = id('conn');
   readonly subscriptions = new Set<string>();
+  closed = false;
   lastPongAt = Date.now();
   lastActivityAt = Date.now();
   clientSequence = -1;
@@ -125,9 +141,7 @@ export class Hub {
       // Attribution is also ownership: a tab a link opened belongs to the person
       // who clicked the link, not to nobody.
       if (openedBy && !tab.createdBy) this.rt.tabs.claim(tab.tabId, openedBy);
-      this.broadcast({ type: 'tab.created', tab: this.rt.tabInfo(tab), openedBy }, (c) =>
-        canViewTab(c.user, tab.tabId),
-      );
+      this.announceTab(tab, openedBy);
     });
     this.rt.tabs.on('popup.refused', (openerTabId: string | null) => {
       const who = this.whoOpened(openerTabId);
@@ -141,7 +155,7 @@ export class Hub {
       this.lastRecordedUrl.delete(tabId);
       for (const key of this.accessRequests.keys()) if (key.startsWith(`${tabId}:`)) this.accessRequests.delete(key);
       for (const c of this.connections.values()) c.subscriptions.delete(tabId);
-      this.broadcast({ type: 'tab.closed', tabId });
+      this.broadcast({ type: 'tab.closed', tabId }, (c) => canKnowTab(c.user, tabId));
     });
     this.rt.tabs.on('tab.updated', (tab) =>
       this.broadcast({ type: 'tab.updated', tab: this.rt.tabInfo(tab) }, (c) => canViewTab(c.user, tab.tabId)),
@@ -152,7 +166,8 @@ export class Hub {
       // produces do not each count as a visit.
       if (tab.url && this.lastRecordedUrl.get(tab.tabId) !== tab.url && !tab.loading) {
         this.lastRecordedUrl.set(tab.tabId, tab.url);
-        recordVisit(tab.url, tab.title);
+        // Everyone shares the history, so a private tab leaves nothing in it.
+        if (!isPrivateTab(tab.tabId)) recordVisit(tab.url, tab.title);
       }
       this.broadcast(
         { type: 'tab.navigation', tabId: tab.tabId, url: tab.url, title: tab.title, loading: tab.loading },
@@ -176,11 +191,11 @@ export class Hub {
 
     this.rt.browser.on('status', (status, message) => {
       this.broadcast({ type: 'browser.status', status, ...(message ? { message } : {}), restarts: this.rt.browser.restarts });
-      if (status === 'running') this.broadcast({ type: 'state', state: this.state() });
+      if (status === 'running') this.broadcastState();
     });
 
     // Sound comes up a moment after the browser does, may not come up at all, and can break.
-    this.rt.audio.on('availability', () => this.broadcast({ type: 'state', state: this.state() }));
+    this.rt.audio.on('availability', () => this.broadcastState());
 
     // Browser-originated notifications that need to reach humans.
     this.rt.on('file.chooser', (p) =>
@@ -279,16 +294,22 @@ export class Hub {
       protocolVersion: PROTOCOL_VERSION,
       self: this.userInfo(user, 'online'),
       serverTime: Date.now(),
-      state: this.state(),
+      state: this.state(user),
     });
     this.broadcastPresence();
   }
 
   private onClose(conn: Connection): void {
+    // A lost connection is dropped by the heartbeat, and closes once more after that.
+    if (conn.closed) return;
+    conn.closed = true;
     this.connections.delete(conn.id);
     this.rt.streams.unsubscribeAll(conn.id);
     this.rt.audio.unsubscribeAll(conn.id);
-    for (const tabId of conn.subscriptions) this.dropCursor(tabId, conn.userId);
+    for (const tabId of conn.subscriptions) {
+      this.dropCursor(tabId, conn.userId);
+      this.broadcastTabViewers(tabId);
+    }
     const stillHere = [...this.connections.values()].some((c) => c.userId === conn.userId);
     if (!stillHere) {
       this.recentlyGone.set(conn.userId, Date.now());
@@ -355,7 +376,7 @@ export class Hub {
   private async subscribe(conn: Connection, msg: Extract<ClientMessage, { type: 'tab.subscribe' }>): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const tab = this.rt.tabs.require(msg.tabId);
+        this.rt.tabs.require(msg.tabId);
         conn.subscriptions.add(msg.tabId);
         touchUser(conn.userId, msg.tabId);
         /**
@@ -371,6 +392,9 @@ export class Hub {
           const size = viewportFor({ width: msg.width, height: msg.height });
           await this.rt.tabs.resize(msg.tabId, size.width, size.height);
         }
+        // Asked again, because the owner can turn the tab private during any of
+        // the waits above, and nothing after this line would stop the picture.
+        if (!canViewTab(conn.user, msg.tabId)) throw new Error('forbidden');
         const { width, height } = await this.rt.streams.subscribe(msg.tabId, conn);
         conn.send({ type: 'stream.started', tabId: msg.tabId, width, height });
         conn.send({
@@ -380,9 +404,9 @@ export class Hub {
         });
         this.broadcastTabViewers(msg.tabId);
         this.broadcastPresence();
-        void tab;
         return;
       } catch (err) {
+        if (!canViewTab(conn.user, msg.tabId)) conn.subscriptions.delete(msg.tabId);
         if (attempt >= 1 || errorCode(err) !== 'browser_unavailable') throw err;
         log.info('subscribe arrived during browser recovery - waiting', { tabId: msg.tabId, userId: conn.userId });
         await this.rt.browser.waitUntilReady(20_000);
@@ -412,6 +436,10 @@ export class Hub {
           return conn.fail('forbidden', msg.tabId);
         }
         this.rt.tabs.require(msg.tabId);
+        if (msg.type === 'input.keyboard' && isReopenChord(msg)) {
+          if (msg.event === 'keydown' && !msg.repeat) this.reopen(conn);
+          return;
+        }
         const accepted = this.rt.input.submit(msg, conn.userId, conn.id);
         if (!accepted) log.debug('duplicate input dropped', { userId: conn.userId, eventId: msg.eventId });
         return;
@@ -465,9 +493,17 @@ export class Hub {
       case 'tab.create': {
         if (!roleCan(conn.user.role, 'tab.create')) return conn.fail('forbidden');
         void this.rt.tabs
-          .createTab({ url: msg.url ?? null, label: msg.label ?? null, createdBy: conn.userId })
+          .createTab({ url: msg.url ?? null, label: msg.label ?? null, createdBy: conn.userId, private: msg.private })
           .catch((err) => this.failAsync(conn, err, msg.type));
         return;
+      }
+
+      /** The owner's alone: an admin can close a private tab, not open it up. */
+      case 'tab.private': {
+        const tab = this.rt.tabs.get(msg.tabId);
+        if (!tab) return conn.fail('tab_not_found', msg.tabId);
+        if (tab.createdBy !== conn.userId) return conn.fail('forbidden', msg.tabId);
+        return this.setPrivate(tab, conn.userId, msg.on);
       }
 
       case 'tab.close': {
@@ -482,7 +518,7 @@ export class Hub {
 
       case 'tab.navigate': {
         if (!canControlTab(conn.user, msg.tabId)) return conn.fail('forbidden', msg.tabId);
-        audit('tab.navigate', { userId: conn.userId, tabId: msg.tabId, detail: { url: msg.url.slice(0, 200) } });
+        audit('tab.navigate', { userId: conn.userId, tabId: msg.tabId, detail: isPrivateTab(msg.tabId) ? { private: true } : { url: msg.url.slice(0, 200) } });
         void this.rt.tabs.navigate(msg.tabId, msg.url).catch((err) => this.failAsync(conn, err, msg.type, msg.tabId));
         return;
       }
@@ -502,12 +538,7 @@ export class Hub {
       }
 
       case 'tab.reopen': {
-        if (!roleCan(conn.user.role, 'tab.create')) return conn.fail('forbidden');
-        const closed = lastClosedTab();
-        if (!closed) return;
-        void this.rt.tabs
-          .createTab({ url: closed.url, label: closed.label, createdBy: conn.userId })
-          .catch((err) => this.failAsync(conn, err, msg.type));
+        this.reopen(conn);
         return;
       }
 
@@ -609,6 +640,69 @@ export class Hub {
     }
   }
 
+  // --- private tabs ---------------------------------------------------------
+
+  /**
+   * What one person may be told about a tab: everything, nothing, or - for an
+   * admin and somebody else's private tab - only that it is there and whose.
+   */
+  private tabInfoFor(user: UserRow, tab: Tab): TabInfo | null {
+    const info = this.rt.tabInfo(tab);
+    if (canViewTab(user, tab.tabId)) return info;
+    if (!canKnowTab(user, tab.tabId)) return null;
+    return {
+      ...info,
+      targetId: '',
+      label: null,
+      url: '',
+      title: '',
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      viewers: [],
+    };
+  }
+
+  private announceTab(tab: Tab, openedBy: string | null, to: (c: Connection) => boolean = () => true): void {
+    for (const c of this.connections.values()) {
+      const info = to(c) && this.tabInfoFor(c.user, tab);
+      if (info) c.send({ type: 'tab.created', tab: info, openedBy });
+    }
+  }
+
+  /** The last closed tab this person may have back. */
+  private reopen(conn: Connection): void {
+    if (!roleCan(conn.user.role, 'tab.create')) return conn.fail('forbidden');
+    const closed = lastClosedTab(conn.userId);
+    if (!closed) return;
+    void this.rt.tabs
+      .createTab({ url: closed.url, label: closed.label, createdBy: conn.userId, private: !!closed.private })
+      .catch((err) => this.failAsync(conn, err, 'tab.reopen'));
+  }
+
+  private setPrivate(tab: Tab, ownerId: string, on: boolean): void {
+    const { tabId } = tab;
+    if (isPrivateTab(tabId) === on) return;
+    setTabPrivate(tabId, ownerId, on);
+    audit('tab.private', { userId: ownerId, tabId, detail: { on } });
+    if (on) {
+      for (const c of this.connections.values()) {
+        if (canViewTab(c.user, tabId)) continue;
+        c.subscriptions.delete(tabId);
+        this.rt.streams.unsubscribe(tabId, c.id);
+        this.rt.audio.unsubscribe(tabId, c.id);
+        this.dropCursor(tabId, c.userId);
+        // To everyone else it is as if the tab closed, so their view moves on.
+        c.send({ type: 'tab.closed', tabId });
+      }
+      closeDevtoolsShutOut();
+      for (const key of this.accessRequests.keys()) if (key.startsWith(`${tabId}:`)) this.accessRequests.delete(key);
+    }
+    this.announceTab(tab, null, (c) => c.userId !== ownerId);
+    this.broadcastTabViewers(tabId);
+    this.broadcastPresence();
+  }
+
   // --- presence & broadcast ------------------------------------------------
 
   private userInfo(user: UserRow, state: PresenceState): UserInfo {
@@ -647,14 +741,18 @@ export class Hub {
     return [...out.values()];
   }
 
-  state(): BrowserState {
+  /** The browser as one person may see it. With nobody named, only what anyone may. */
+  state(user?: UserRow): BrowserState {
     return {
       browserId: this.rt.browser.browserId,
       status: this.rt.browser.status,
       startedAt: this.rt.browser.startTime,
       restarts: this.rt.browser.restarts,
-      tabs: this.rt.tabs.list().map((t) => this.rt.tabInfo(t)),
-      users: this.presence(),
+      tabs: this.rt.tabs.list().flatMap((t) => {
+        if (user) return this.tabInfoFor(user, t) ?? [];
+        return isPrivateTab(t.tabId) ? [] : this.rt.tabInfo(t);
+      }),
+      users: this.presenceFor(user),
       limits: { maxTabs: config.maxTabs, maxUsers: config.maxUsers, maxFps: config.maxFps },
       features: {
         audio: this.rt.audio.available,
@@ -678,8 +776,22 @@ export class Hub {
     return sent;
   }
 
+  private broadcastState(): void {
+    for (const c of this.connections.values()) c.send({ type: 'state', state: this.state(c.user) });
+  }
+
+  /** Who is here, without saying who is on a tab this person may not see. */
+  private presenceFor(user: UserRow | undefined, all = this.presence()): UserInfo[] {
+    return all.map((u) =>
+      u.currentTabId && (user ? !canViewTab(user, u.currentTabId) : isPrivateTab(u.currentTabId))
+        ? { ...u, currentTabId: null }
+        : u,
+    );
+  }
+
   broadcastPresence(): void {
-    this.broadcast({ type: 'presence', users: this.presence() });
+    const all = this.presence();
+    for (const c of this.connections.values()) c.send({ type: 'presence', users: this.presenceFor(c.user, all) });
   }
 
   private broadcastTabViewers(tabId: string): void {
@@ -756,8 +868,16 @@ export class Hub {
       c.user = user;
       for (const tabId of c.subscriptions)
         c.send({ type: 'tab.permissions', tabId, permission: effectivePermission(user, tabId) });
+      // Becoming an admin, or stopping being one, changes which tabs they hear of.
+      c.send({ type: 'state', state: this.state(user) });
     }
+    closeDevtoolsShutOut();
     this.broadcastPresence();
+  }
+
+  /** Sign-ins with a window open right now. */
+  connectedSessions(): Set<string> {
+    return new Set([...this.connections.values()].map((c) => c.sessionId));
   }
 
   /** Cut every socket of a user whose sessions are gone. */
@@ -771,6 +891,7 @@ export class Hub {
   }
 
   private disconnect(match: (c: Connection) => boolean, reason: string): number {
+    closeDevtoolsShutOut();
     let n = 0;
     for (const conn of [...this.connections.values()]) {
       if (!match(conn)) continue;

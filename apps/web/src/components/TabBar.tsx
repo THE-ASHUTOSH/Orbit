@@ -1,10 +1,19 @@
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { TabInfo, UserInfo } from '@orbit/protocol';
+import { Avatar, Icon, Mark, tabName, useFlip } from './ui';
 
 interface Props {
-  tabs: TabInfo[];
+  mine: TabInfo[];
+  others: TabInfo[];
   activeTabId: string | null;
   users: UserInfo[];
+  selfUserId: string;
   canCreate: boolean;
+  /** On the left, rather than along the top. */
+  side: boolean;
+  /** On the left, and shrunk to icons. */
+  mini: boolean;
+  onToggleMini: () => void;
   onSelect: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onCreate: () => void;
@@ -12,91 +21,139 @@ interface Props {
 }
 
 /** Tabs are keyed by their server id - never by position in this array. */
-export function TabBar({ tabs, activeTabId, users, canCreate, onSelect, onClose, onCreate, onRename }: Props) {
+export function TabBar(props: Props) {
+  const { mine, others, activeTabId, canCreate, side, mini, onToggleMini, onCreate } = props;
+  const list = useRef<HTMLDivElement>(null);
+
+  // The tab you are on is always in sight, however many there are. Before the
+  // slide below, which measures where things ended up.
+  useLayoutEffect(() => {
+    list.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeTabId, side, mini, mine.length, others.length]);
+  useFlip(list, [side, mini, ...mine.map((t) => t.tabId), '|', ...others.map((t) => t.tabId)].join());
+
   return (
-    <div className="flex items-end gap-1 overflow-x-auto border-b border-line bg-panel px-2 pt-1.5">
-      {tabs.map((tab) => {
-        const active = tab.tabId === activeTabId;
-        const viewers = users.filter((u) => tab.viewers.includes(u.userId));
-        // Whose tab this is, on hover: the toolbar says it too, but only once you
-        // are already on the tab.
-        const owner = users.find((u) => u.userId === tab.ownerId);
-        return (
-          <div
-            key={tab.tabId}
-            onClick={() => onSelect(tab.tabId)}
-            onDoubleClick={() => {
-              const label = window.prompt('Tab name', tab.label ?? tab.title ?? '');
-              if (label !== null) onRename(tab.tabId, label);
-            }}
-            className={`group flex min-w-[9rem] max-w-[15rem] shrink-0 cursor-pointer items-center gap-2 rounded-t-md border-x border-t px-3 py-2 text-xs ${
-              active
-                ? 'border-line-2 bg-surface text-ink'
-                : 'border-transparent bg-elev/60 text-ink-2 hover:bg-elev'
-            }`}
-            title={`${tab.title || tab.url}\n${tab.url}\n${owner ? `opened by ${owner.displayName}\n` : ''}${tab.tabId}`}
+    <nav className="tabs" aria-label="Tabs">
+      {side && (
+        <div className={`mb-2 flex items-center ${mini ? 'flex-col gap-1' : 'justify-between pl-2'}`}>
+          <Mark />
+          <button
+            className="ib"
+            onClick={onToggleMini}
+            aria-label={mini ? 'Widen the tab list' : 'Shrink the tab list to icons'}
+            title={mini ? 'Widen' : 'Shrink to icons'}
           >
-            {/* A spinning ring, not a pulsing dot: a dot that fades in and out
-                reads as decoration, and people could not tell whether anything
-                was happening. This is the same shape every browser uses. */}
-            {tab.loading ? (
-              <span
-                role="status"
-                aria-label="Loading"
-                title="Loading…"
-                className="size-3 shrink-0 animate-spin rounded-full border-2 border-sky-400/30 border-t-sky-400"
-              />
-            ) : (
-              <span className="size-2 shrink-0 rounded-full bg-ink-3" />
-            )}
-            <span className="truncate">{tab.label || tab.title || hostOf(tab.url) || 'New tab'}</span>
-            <span className="ml-auto flex items-center gap-1">
-              {/* Who is on this tab, in each person's own colour. */}
-              {viewers.slice(0, 4).map((u) => (
-                <span
-                  key={u.userId}
-                  className={`size-2.5 rounded-full ring-1 ring-black/60 ${u.state === 'reconnecting' ? 'animate-pulse' : ''}`}
-                  style={{ background: u.color, opacity: u.state === 'idle' ? 0.5 : 1 }}
-                  title={`${u.displayName} is on this tab`}
-                />
-              ))}
-              {viewers.length > 4 && (
-                <span className="text-[10px] leading-none text-ink-2" title={viewers.map((u) => u.displayName).join(', ')}>
-                  +{viewers.length - 4}
-                </span>
-              )}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClose(tab.tabId);
-                }}
-                className="rounded px-1 text-ink-3 opacity-0 hover:bg-elev-2 hover:text-ink group-hover:opacity-100"
-                aria-label="Close tab"
-              >
-                ×
-              </button>
-            </span>
-          </div>
-        );
-      })}
-      {canCreate && (
-        <button
-          onClick={onCreate}
-          className="mb-1 ml-1 shrink-0 rounded px-2 py-1 text-sm text-ink-2 hover:bg-elev hover:text-ink"
-          aria-label="New tab"
-          title="New tab"
-        >
-          +
-        </button>
+            <Icon name="sidebar" />
+          </button>
+        </div>
       )}
-    </div>
+      <div
+        ref={list}
+        className="tablist"
+        onWheel={(e) => {
+          // A mouse wheel only goes up and down; along the top that means along.
+          if (!side && !e.deltaX) list.current!.scrollLeft += e.deltaY;
+        }}
+      >
+        <Group title="Your tabs" tabs={mine} {...props} />
+        <Group title="Other people's tabs" tabs={others} {...props} />
+        {canCreate && (
+          <button className="ib tab-new" onClick={onCreate} aria-label="New tab" title="New tab">
+            <Icon name="plus" />
+          </button>
+        )}
+      </div>
+    </nav>
   );
 }
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return '';
-  }
+function Group({ title, tabs, ...props }: Props & { title: string; tabs: TabInfo[] }) {
+  const id = useId();
+  if (!tabs.length) return null;
+  return (
+    <>
+      <h2 className="tab-group" id={id}>
+        {title}
+      </h2>
+      <div role="tablist" aria-labelledby={id} className="contents">
+        {tabs.map((tab) => (
+          <Tab key={tab.tabId} tab={tab} {...props} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function Tab({ tab, activeTabId, users, selfUserId, onSelect, onClose, onRename }: Props & { tab: TabInfo }) {
+  const [renaming, setRenaming] = useState(false);
+  const name = tabName(tab, selfUserId);
+  const viewers = users.filter((u) => u.userId !== selfUserId && tab.viewers.includes(u.userId));
+  const owner = users.find((u) => u.userId === tab.ownerId);
+  const on = tab.tabId === activeTabId;
+  const rename = (label: string | null) => {
+    setRenaming(false);
+    if (label !== null && label !== (tab.label ?? '')) onRename(tab.tabId, label);
+  };
+
+  return (
+    <div
+      className="tab"
+      data-flip={tab.tabId}
+      data-on={on || undefined}
+      onClick={() => onSelect(tab.tabId)}
+      onDoubleClick={(e) => !e.currentTarget.closest('[data-mini]') && setRenaming(true)}
+      title={`${name}\n${tab.url}\n${owner ? `Opened by ${owner.displayName}\n` : ''}${tab.tabId}`}
+    >
+      {tab.loading ? (
+        <span
+          role="status"
+          aria-label="Loading"
+          className="size-[15px] shrink-0 animate-spin rounded-full border-2 border-line border-t-ink"
+        />
+      ) : (
+        <Icon name={tab.private ? 'lock' : 'globe'} />
+      )}
+      {renaming ? (
+        <input
+          className="tab-name rounded bg-elev px-1.5 outline-none"
+          aria-label="Tab name"
+          defaultValue={tab.label ?? tab.title}
+          autoFocus
+          onFocus={(e) => e.currentTarget.select()}
+          onClick={(e) => e.stopPropagation()}
+          onBlur={(e) => rename(e.currentTarget.value.trim())}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur();
+            if (e.key === 'Escape') rename(null);
+          }}
+        />
+      ) : (
+        <button role="tab" aria-selected={on} className="tab-name truncate text-left">
+          {name}
+        </button>
+      )}
+      {viewers.length > 0 && (
+        <span className="tab-people flex shrink-0 items-center">
+          {viewers.slice(0, 3).map((u) => (
+            <Avatar key={u.userId} name={u.displayName} color={u.color} size={20} title={`${u.displayName} is here`} />
+          ))}
+          {viewers.length > 3 && (
+            <span className="pl-1 text-xs" title={viewers.map((u) => u.displayName).join(', ')}>
+              +{viewers.length - 3}
+            </span>
+          )}
+        </span>
+      )}
+      <button
+        className="tab-close"
+        aria-label="Close tab"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose(tab.tabId);
+        }}
+      >
+        <Icon name="x" />
+      </button>
+    </div>
+  );
 }

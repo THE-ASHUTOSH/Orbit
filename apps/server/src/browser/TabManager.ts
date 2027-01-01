@@ -12,9 +12,11 @@ import { log } from '../log.js';
 import { id } from '../ids.js';
 import {
   insertTab,
+  isPrivateTab,
   listOpenTabs,
   markTabClosed,
   renameTab,
+  reservePrivateTab,
   setTabOwner,
   updateTabMeta,
   updateTabTarget,
@@ -153,6 +155,14 @@ export function resolveTabUrl(requested: string | null | undefined, home: string
   return normalizeUrl(wanted) ?? 'about:blank';
 }
 
+/**
+ * Chromium's own pages: its history, downloads, settings, DevTools. They show
+ * what everybody did, private tabs included, so no tab may be on one - and a
+ * keyboard shortcut the page ignored is enough to open one.
+ */
+export const isBrowserPage = (url: string) =>
+  /^(chrome|chrome-untrusted|devtools):/i.test(url) && !/^chrome:\/\/(newtab|new-tab-page)/i.test(url);
+
 export class TabManager extends EventEmitter {
   private tabs = new Map<string, Tab>();
   private byTarget = new Map<string, string>();
@@ -179,6 +189,18 @@ export class TabManager extends EventEmitter {
    * Without this the limit is a suggestion under any concurrency.
    */
   private pendingCreates = 0;
+  /**
+   * Tabs that have just asked for a new one, oldest first. A Ctrl+click or a
+   * middle click makes a tab that does not say where it came from, but the page it
+   * was in says so a moment earlier.
+   */
+  private asking: { tabId: string; at: number }[] = [];
+  /**
+   * The tab somebody last clicked or typed in, if that was moments ago. For a tab
+   * nothing asked for, such as an extension's: one that came out of a private tab
+   * must not be shown to everyone. Set by Runtime, which knows about input.
+   */
+  tabInUse: () => Tab | undefined = () => undefined;
 
   constructor(private readonly browser: BrowserManager) {
     super();
@@ -210,6 +232,7 @@ export class TabManager extends EventEmitter {
       zoom: tab.zoom,
       createdAt: tab.createdAt,
       ownerId: tab.createdBy,
+      private: isPrivateTab(tab.tabId),
       viewers,
     };
   }
@@ -237,6 +260,10 @@ export class TabManager extends EventEmitter {
     cdp.on('Target.targetInfoChanged', (e: CdpEvent) => this.onTargetInfo(e.params.targetInfo));
     cdp.on('Page.lifecycleEvent', (e: CdpEvent) => this.onLifecycle(e));
     cdp.on('Page.frameNavigated', (e: CdpEvent) => this.onFrameNavigated(e));
+    cdp.on('Page.frameRequestedNavigation', (e: CdpEvent) => {
+      const tabId = this.bySession.get(e.sessionId ?? '');
+      if (tabId && /^new/.test(e.params.disposition)) this.asking.push({ tabId, at: Date.now() });
+    });
     cdp.on('Page.javascriptDialogOpening', (e: CdpEvent) => void this.onDialog(e));
     cdp.on('Inspector.targetCrashed', (e: CdpEvent) => void this.onRendererCrash(e));
 
@@ -337,6 +364,7 @@ export class TabManager extends EventEmitter {
     trustedUrl?: string;
     label?: string | null;
     createdBy: string | null;
+    private?: boolean;
     reuseTabId?: string;
     width?: number;
     height?: number;
@@ -365,11 +393,14 @@ export class TabManager extends EventEmitter {
     trustedUrl?: string;
     label?: string | null;
     createdBy: string | null;
+    private?: boolean;
     reuseTabId?: string;
     width?: number;
     height?: number;
   }): Promise<Tab> {
     const tabId = opts.reuseTabId ?? id('tab');
+    // First, before Chromium can say anything about the page.
+    if (opts.private && opts.createdBy) reservePrivateTab(tabId, opts.createdBy);
     const url = opts.trustedUrl ?? resolveTabUrl(opts.url, config.homeUrl);
     // Headless composites every page target, so tabs can share one window. A
     // headed browser only composites the focused window, so each tab gets its
@@ -418,8 +449,9 @@ export class TabManager extends EventEmitter {
         url,
         title: '',
         createdBy: opts.createdBy,
+        private: isPrivateTab(tabId),
       });
-      audit('tab.create', { userId: opts.createdBy, tabId, detail: { url } });
+      audit('tab.create', { userId: opts.createdBy, tabId, detail: isPrivateTab(tabId) ? { private: true } : { url } });
     } else {
       updateTabTarget(tabId, targetId);
     }
@@ -471,7 +503,11 @@ export class TabManager extends EventEmitter {
     this.expecting.delete(targetInfo.targetId);
     const isNewPopup = !reserved;
     const tabId = reserved?.tabId ?? id('tab');
-    const openerTabId = targetInfo.openerId ? (this.byTarget.get(targetInfo.openerId) ?? null) : null;
+    let openerTabId = targetInfo.openerId ? (this.byTarget.get(targetInfo.openerId) ?? null) : null;
+    if (isNewPopup && !openerTabId) {
+      this.asking = this.asking.filter((a) => Date.now() - a.at < 3000);
+      openerTabId = this.asking.shift()?.tabId ?? null;
+    }
 
     // createTab checked the limit for its own tabs; a popup never went through
     // it, so a page (or a few clicks) could open as many as it liked.
@@ -481,6 +517,10 @@ export class TabManager extends EventEmitter {
       this.emit('popup.refused', openerTabId);
       return;
     }
+
+    // What a private tab opens is private too, and belongs to the same person.
+    const source = isNewPopup ? ((openerTabId && this.tabs.get(openerTabId)) || this.tabInUse()) : undefined;
+    const privateOwner = source && isPrivateTab(source.tabId) ? source.createdBy : null;
 
     const tab: Tab = {
       tabId,
@@ -499,7 +539,7 @@ export class TabManager extends EventEmitter {
       baseHeight: reserved?.height ?? config.viewport.height,
       zoom: 1,
       createdAt: Date.now(),
-      createdBy: reserved?.createdBy ?? null,
+      createdBy: reserved?.createdBy ?? privateOwner,
     };
     this.tabs.set(tabId, tab);
     this.byTarget.set(tab.targetId, tabId);
@@ -514,9 +554,10 @@ export class TabManager extends EventEmitter {
         label: null,
         url: tab.url,
         title: tab.title,
-        createdBy: null,
+        createdBy: privateOwner,
+        private: !!privateOwner,
       });
-      log.info('adopted new browser target', { tabId, url: tab.url });
+      log.info('adopted new browser target', { tabId, url: privateOwner ? 'private' : tab.url });
     }
 
     await this.setupPage(tab);
@@ -533,6 +574,9 @@ export class TabManager extends EventEmitter {
       );
     }
 
+    // It may have closed again while it was being set up. Announcing it now would
+    // leave everyone with a tab that is not there.
+    if (isNewPopup && !this.tabs.has(tabId)) return;
     this.emit('tab.created', tab);
   }
 
@@ -584,6 +628,20 @@ export class TabManager extends EventEmitter {
     this.emit('tab.closed', tabId);
   }
 
+  /**
+   * Get a tab off one of Chromium's own pages: close it if it was opened for that,
+   * send it home if it was somebody's empty tab. No picture of it is sent meanwhile.
+   */
+  private leaveBrowserPage(tab: Tab): boolean {
+    if (!isBrowserPage(tab.url)) return false;
+    const sent =
+      Date.now() - tab.createdAt < 2000
+        ? this.cdp!.send('Target.closeTarget', { targetId: tab.targetId })
+        : this.cdp!.send('Page.navigate', { url: resolveTabUrl(null, config.homeUrl) }, tab.sessionId);
+    void sent.catch((err) => log.warn('could not leave a browser page', { tabId: tab.tabId, err: err as Error }));
+    return true;
+  }
+
   private onTargetInfo(targetInfo: any) {
     if (targetInfo.type !== 'page') return;
     const tabId = this.byTarget.get(targetInfo.targetId);
@@ -592,6 +650,7 @@ export class TabManager extends EventEmitter {
     const changed = tab.url !== targetInfo.url || tab.title !== targetInfo.title;
     tab.url = targetInfo.url ?? tab.url;
     tab.title = targetInfo.title ?? tab.title;
+    if (this.leaveBrowserPage(tab)) return;
     if (changed) {
       updateTabMeta(tabId, tab.url, tab.title);
       this.emit('tab.navigation', tab);
@@ -614,6 +673,7 @@ export class TabManager extends EventEmitter {
     if (!tabId || e.params.frame?.parentId) return; // main frame only
     const tab = this.tabs.get(tabId)!;
     tab.url = e.params.frame.url ?? tab.url;
+    if (this.leaveBrowserPage(tab)) return;
     updateTabMeta(tabId, tab.url, tab.title);
     void this.refreshHistory(tab);
     this.emit('tab.navigation', tab);
@@ -643,7 +703,7 @@ export class TabManager extends EventEmitter {
   private async onRendererCrash(e: CdpEvent): Promise<void> {
     const tab = this.tabForSession(e.sessionId ?? '');
     if (!tab) return;
-    log.error('page renderer crashed - reloading', { tabId: tab.tabId, url: tab.url });
+    log.error('page renderer crashed - reloading', { tabId: tab.tabId, url: isPrivateTab(tab.tabId) ? 'private' : tab.url });
     tab.loading = true;
     this.emit('tab.crashed', tab);
     await this.cdp!.send('Page.reload', {}, tab.sessionId).catch((err) =>
@@ -686,7 +746,12 @@ export class TabManager extends EventEmitter {
       case 'stop':
         return void (await this.cdp!.send('Page.stopLoading', {}, s));
       case 'duplicate':
-        return this.createTab({ url: tab.url, label: tab.label, createdBy: tab.createdBy });
+        return this.createTab({
+          url: tab.url,
+          label: tab.label,
+          createdBy: tab.createdBy,
+          private: isPrivateTab(tabId),
+        });
       case 'back':
       case 'forward': {
         const h = await this.cdp!.send<{ currentIndex: number; entries: { id: number }[] }>(

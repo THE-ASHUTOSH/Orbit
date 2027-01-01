@@ -118,7 +118,7 @@ file it would write, if you would rather read it first.
 > **Why the admin password matters.** Orbit shares one set of website logins
 > across everyone who uses it, so whoever gets in can see every account it is
 > signed into. Treat it like the key to a shared office. You can change it
-> later, and add or remove people, in the Admin panel.
+> later, and add or remove people, in the dashboard.
 
 ### Open it
 
@@ -167,9 +167,9 @@ You do not create accounts from the command line — do it in the app.
 
 1. Sign in as `admin`.
 2. Click the **⋮ Menu** button (top right).
-3. Choose **Admin panel**.
-4. Open the **Users** section and add each person with a username, a password
-   and a role.
+3. Choose **Dashboard**. (Its address is Orbit's address with `/admin` on the end.)
+4. Open **People**, click **Add person**, and give each one a username, a first
+   password and a role.
 
 Then send each person the address and their username and password.
 
@@ -181,9 +181,13 @@ Then send each person the address and their username and password.
 | **user** | open tabs, browse, type — the normal role for a teammate |
 | **viewer** | watch only; can never type or click in a page, or change shared bookmarks and downloads |
 
-The other Admin panel sections are **Tabs** (see and close any tab), **Extensions**
-(install Chrome extensions for everyone), **Browser** (restart the browser) and
-**Shared browser state** (what the browser is signed into).
+In **People** you can also change someone's role, reset their password, pause them
+(they cannot sign in until you unpause them) or remove them.
+
+The other dashboard pages are **Overview** (who is here now, and when people were
+online today), **Tabs** (see and close any tab), **Activity** (who did what and when),
+**Security** (signed-in devices and wrong passwords) and **Browser** (restart it,
+install extensions for everyone, and see or clear website logins).
 
 ---
 
@@ -196,10 +200,26 @@ It behaves like a browser. The parts worth knowing:
 Open a tab and it is yours. Others can *see* it, but cannot type in it — so
 nobody types into your form by accident.
 
-- To use someone else's tab, click **"Ask <name> for control"** in the toolbar.
+- To use someone else's tab, open it and click **Ask for control** in the toolbar.
 - They see a small box in the corner of that same tab: **"Can I drive this
   tab?"** with **Give control** and **Keep it to myself**.
 - Give control and you both can type in it.
+
+### Private tabs
+
+Choose ⋮ Menu → **New private tab**, or **Only I can see this tab** for one of yours
+that is already open. Nobody else can then see its name, address, picture or sound,
+and its pages stay out of the shared history. Admins see that you have a private tab
+and can close it, nothing more.
+
+Website logins, downloads, uploads and bookmarks are still shared, so signing in to
+a website in a private tab signs everyone in.
+
+### Tabs on the left or on top
+
+Use the button just left of the bookmark star, or ⋮ Menu → **Tabs**. Orbit remembers
+your choice on that device. The list on the left can also shrink to icons. Phones
+always have tabs on top.
 
 ### Shortcuts
 
@@ -245,8 +265,7 @@ over the page, so a slow site is distinguishable from a stuck one.
 
 ### Zoom
 
-⋮ Menu, at the top. Set a percentage, or click the percentage to snap back to
-100%. It also shows the **streamed resolution** at that zoom — what the page is
+⋮ Menu, near the top. Set a percentage, or click Reset to go back to 100%. It also shows the **streamed resolution** at that zoom — what the page is
 actually being rendered at.
 
 Zoom is per tab and shared: it changes how the page is rendered, not how your
@@ -273,7 +292,7 @@ to it. It uses about 1.5 Mbps while something is playing.
   visited last week by typing part of its name.
 
 Both are **shared**: everyone sees the same lists, and what you visit is visible
-to your colleagues. The address bar suggests from that history as you type.
+to your colleagues, unless the tab is private. The address bar suggests from that history as you type.
 
 ### Downloads: getting a file onto your own computer
 
@@ -326,9 +345,10 @@ plus **Options** if it has a settings page.
 > same buttons, docked in a tab.
 
 **Installing one (admins only):** paste a Chrome Web Store link — or just the
-extension id — into "Store URL or extension id" and click Add, then restart the
-browser (⋮ Menu → Admin panel → Browser). Chromium reads extensions only at
-startup, so the restart is not optional. Non-admins do not see the Add box.
+extension id — into "Add from the Chrome Web Store" in ⋮ Menu → Dashboard →
+Browser and click Install, then restart the
+browser with the button on the same page. Chromium reads extensions only at
+startup, so the restart is not optional.
 
 #### The default extension
 
@@ -374,7 +394,7 @@ warning and starts anyway — nothing is installed without an answer.
 - **The bottom strip** shows who is signed in, and whether your connection is
   healthy, idle or reconnecting. Reconnecting retries on its own — no reload.
 - **Other people's cursors** appear over the page when you are on the same tab.
-- **Performance metrics** (⋮ Menu) shows live frame rate and delay.
+- **Performance numbers** (⋮ Menu) shows live frame rate and delay.
 - **Appearance** (⋮ Menu) cycles light, dark and follow-my-system.
 
 ### One thing to remember
@@ -462,7 +482,7 @@ Then apply them:
   can be 200 ms or more, which is fine for reading and clicking but noticeably
   laggy when typing.
 - **Anyone with the link can try passwords against it.** Use strong passwords,
-  remove people you no longer want (Admin panel → Users), and stop ngrok
+  remove people you no longer want (Dashboard → People), and stop ngrok
   (Ctrl+C in its window) when you are done for the day.
 - **Remember the shared logins.** A public link means a public door to every
   account that browser is signed into. Sign out of anything sensitive first.
@@ -528,14 +548,14 @@ signed-in sessions. It ships off, and off is the right default.
 | Container keeps restarting | usually not enough memory. Raise `MEMORY_LIMIT`, or close other heavy apps |
 | Works on the host, not from other devices | see [below](#other-devices-cannot-reach-it) |
 | Chrome on Mac: `ERR_ADDRESS_UNREACHABLE` | see [below](#chrome-on-macos-says-err_address_unreachable) |
-| Page is blank or black | click reload in Orbit's toolbar; if it persists, ⋮ Menu → Admin panel → Browser → restart |
+| Page is blank or black | click reload in Orbit's toolbar; if it persists, ⋮ Menu → Dashboard → Browser → Restart |
 | Text looks soft on a Retina screen | set `DEVICE_SCALE_FACTOR=1.5`, then `./orbit up` |
 | Laggy or stuttering | lower `STREAM_QUALITY` to 70 and `MAX_FPS` to 30; fewer open tabs also helps |
 | Everyone signed out of websites after a restart | set `PERSIST_SESSION_COOKIES=true` |
-| Installed an extension, cannot see it | extensions load when the browser starts: ⋮ Menu → Admin panel → Browser → restart |
+| Installed an extension, cannot see it | extensions load when the browser starts: ⋮ Menu → Dashboard → Browser → Restart |
 | Your own browser's shortcut fires instead of Orbit's | turn on Capture keyboard (Option/Alt+K) |
 | Cannot sign in over the ngrok link | see [ngrok problems](#ngrok-the-link-opens-but-i-cannot-sign-in) |
-| Forgot the admin password | sign in as another admin and reset it in Admin panel → Users. If you have no admin left, `./orbit down --wipe` wipes everything and starts fresh — including all logins |
+| Forgot the admin password | sign in as another admin and reset it in Dashboard → People. If you have no admin left, `./orbit down --wipe` wipes everything and starts fresh — including all logins |
 
 ### Chrome on macOS says ERR_ADDRESS_UNREACHABLE
 
@@ -581,7 +601,7 @@ Work through these:
    - Windows: Windows Defender Firewall → Allow an app → Docker Desktop
    - Linux: `sudo ufw allow 3030/tcp`
 4. **Still nothing?** On the host, `curl -s localhost:3030/api/health` should
-   print `{"status":"running",...}`. If it does, Orbit is fine and the problem is
+   print `{"status":"running"}`. If it does, Orbit is fine and the problem is
    between the devices.
 
 ### ngrok: the link opens but I cannot sign in

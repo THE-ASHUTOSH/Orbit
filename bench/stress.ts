@@ -25,7 +25,7 @@ const USERNAME = process.env.BENCH_USER ?? process.env.ADMIN_USERNAME ?? 'admin'
 const PASSWORD = process.env.BENCH_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'changeme';
 const HEAVY_USERS = Number(process.env.USERS ?? 12);
 const HEAVY_TABS = Number(process.env.TABS ?? 6);
-const TARGET_URL = process.env.STRESS_TARGET ?? `${BASE_URL}/selftest`;
+const TARGET_URL = process.env.STRESS_TARGET ?? 'http://127.0.0.1:3030/selftest';
 const ONLY = (process.env.STRESS_ONLY ?? '').split(',').filter(Boolean);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -116,7 +116,7 @@ interface StateTab {
   height: number;
 }
 const state = (as = cookie) => api<{ state: { tabs: StateTab[]; status: string; limits: { maxTabs: number } } }>('/api/state', undefined, as).then((r) => r.state);
-const health = () => fetch(`${BASE_URL}/api/health`).then((r) => r.json() as Promise<{ status: string; tabs: number }>);
+const health = () => fetch(`${BASE_URL}/api/health`).then((r) => r.json() as Promise<{ status: string }>);
 const metrics = () =>
   api<{ cpuPercent: number; rssBytes: number; framesPerSecond: number; bytesPerSecond: number; inputQueueDepth: number; droppedFrames?: number }>(
     '/api/metrics',

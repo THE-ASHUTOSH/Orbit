@@ -120,6 +120,9 @@ export function ensureExtensionsDir(): void {
   mkdirSync(config.extensionsDir, { recursive: true });
 }
 
+/** What the running Chromium was started with, as id@version. */
+export const extensionsAtLaunch = new Set<string>();
+
 export function listExtensions(): InstalledExtension[] {
   if (!config.extensionsEnabled) return [];
   let dirs: string[] = [];
@@ -193,6 +196,8 @@ export function audioExtensionId(): string {
 /** Chromium launch flags. Empty when there is nothing to load. */
 export function extensionArgs(): string[] {
   const installed = listExtensions();
+  extensionsAtLaunch.clear();
+  for (const e of installed) extensionsAtLaunch.add(`${e.id}@${e.version}`);
   if (installed.length) log.info('loading extensions', { count: installed.length, names: installed.map((e) => e.name) });
   const paths = [...(config.audioEnabled ? [audioExtensionDir] : []), ...installed.map((e) => e.loadPath)].join(',');
   if (!paths) return [];

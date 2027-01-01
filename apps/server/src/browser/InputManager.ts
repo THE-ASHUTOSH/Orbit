@@ -60,6 +60,9 @@ export class InputManager {
     private readonly onDispatched: (r: DispatchResult) => void,
   ) {}
 
+  /** Where the last click, key or touch went, whoever made it. Moving the mouse is not one. */
+  lastPress = { tabId: '', at: 0 };
+
   get totalQueueDepth(): number {
     let n = 0;
     for (const q of this.queues.values()) n += q.length;
@@ -90,6 +93,7 @@ export class InputManager {
     this.lastClientSeq.set(seqKey, msg.clientSequence);
 
     this.lastActorByTab.set(msg.tabId, { userId, at: Date.now() });
+    if (msg.type !== 'input.mouse' || msg.event === 'mousedown') this.lastPress = { tabId: msg.tabId, at: Date.now() };
     this.seenIds.add(msg.eventId);
     this.seenOrder.push(msg.eventId);
     if (this.seenOrder.length > DEDUP_WINDOW) {

@@ -117,11 +117,13 @@ BASE_URL=http://192.168.1.100:3030 BENCH_PASSWORD=... npm run benchmark
 ```
 
 `BENCH_TARGET` defaults to the server's own `/selftest` page, so the benchmark
-needs no Internet access at all.
+needs no Internet access at all. The shared browser opens it from its own machine
+(`http://127.0.0.1:3030/selftest`); set `BENCH_TARGET` if Orbit listens on another
+port there.
 
 ## Live numbers in the UI
 
-Click **metrics** in the status bar: RTT, input, queue, total interaction latency,
+Turn on **⋮ → Performance numbers**: RTT, input, queue, total interaction latency,
 plus fps, Mbps, CPU and memory for admins. Same instrumentation as the benchmark,
 so what you see while using it is what the harness reports.
 
