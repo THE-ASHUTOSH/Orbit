@@ -12,6 +12,7 @@ import {
   type Cursor,
   type ServerMetrics,
   type ServerMessage,
+  type TabInfo,
   type TabPermission,
 } from "@orbit/protocol";
 import { api, type Bookmark, type SelfUser } from "./lib/api";
@@ -20,12 +21,15 @@ import {
   type ConnectionStatus,
   type LatencySample,
 } from "./lib/socket";
+import { TabAudio } from "./lib/audio";
+import { reduce } from "./lib/state";
 import { Login } from "./components/Login";
 import { TabBar } from "./components/TabBar";
 import { Toolbar } from "./components/Toolbar";
 import { Viewport } from "./components/Viewport";
 import { StatusBar } from "./components/StatusBar";
-import { Admin } from "./components/Admin";
+import { AccountPanel } from "./components/Account";
+import { Dashboard } from "./components/Dashboard";
 import { Downloads } from "./components/Downloads";
 import { Menu } from "./components/Menu";
 import { BookmarksPanel, HistoryPanel } from "./components/BookmarksPanel";
@@ -35,6 +39,7 @@ import {
   AccessRequests,
   type AccessRequest,
 } from "./components/AccessRequests";
+import { Icon, hiddenFrom, useNarrow } from "./components/ui";
 import { useTheme } from "./lib/theme";
 import { altChord } from "./lib/platform";
 import {
@@ -46,31 +51,60 @@ import {
   type CaptureMode,
 } from "./lib/keyboard";
 
+/**
+ * Which screen an address shows. The server has already sent anyone who may not
+ * be here somewhere else; this covers a session that ends while a page is open,
+ * and the development server, which does no such check.
+ */
 export function App() {
   const [self, setSelf] = useState<SelfUser | null>(null);
-  const [booted, setBooted] = useState(false);
+  const path = location.pathname;
 
   useEffect(() => {
+    const signIn = () =>
+      location.replace(path === "/admin" ? "/login?next=/admin" : "/login");
+    if (path === "/login") return;
     void api
       .me()
-      .then((r) => setSelf(r.user))
-      .catch(() => setSelf(null))
-      .finally(() => setBooted(true));
-  }, []);
+      .then(({ user }) =>
+        path === "/admin" && user.role !== "admin"
+          ? location.replace("/browser")
+          : setSelf(user),
+      )
+      .catch(signIn);
+  }, [path]);
 
-  if (!booted) return <Splash message="Loading…" />;
-  if (!self) return <Login onSignedIn={setSelf} />;
-  return <Workspace self={self} onSignedOut={() => setSelf(null)} />;
+  if (path === "/login") return <Login />;
+  if (!self) return null;
+  if (path === "/admin") return <Dashboard self={self} />;
+  return <Workspace self={self} />;
 }
 
-function Workspace({
-  self,
-  onSignedOut,
-}: {
-  self: SelfUser;
-  onSignedOut: () => void;
-}) {
+const signedOut = () => location.assign("/login");
+
+/** Where this device keeps its tabs. */
+const stored = {
+  get: (key: string) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null; // private windows and blocked site data throw on access
+    }
+  },
+  set: (key: string, value: string) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* the choice just will not be remembered */
+    }
+  },
+};
+
+function Workspace({ self }: { self: SelfUser }) {
   const socket = useMemo(() => new BrowserSocket(), []);
+  const audio = useMemo(() => new TabAudio(), []);
+  /** Off until clicked, on every visit, and only for this person. */
+  const [sound, setSound] = useState(false);
   const [state, setState] = useState<BrowserState | null>(null);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<
@@ -81,7 +115,20 @@ function Workspace({
   const [latency, setLatency] = useState<LatencySample>(socket.latency);
   const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
   const [showMetrics, setShowMetrics] = useState(false);
-  const [showAdmin, setShowAdmin] = useState(false);
+  /** One at a time: they share the same place beside the page. */
+  const [panel, setPanel] = useState<
+    "bookmarks" | "history" | "downloads" | "extensions" | "account" | null
+  >(null);
+  const narrow = useNarrow();
+  const [sideWanted, setSideWanted] = useState(
+    () => stored.get("orbit-tabs") !== "top",
+  );
+  const [mini, setMini] = useState(() => stored.get("orbit-tabs-mini") === "1");
+  const side = sideWanted && !narrow;
+  const putTabs = (left: boolean) => {
+    setSideWanted(left);
+    stored.set("orbit-tabs", left ? "side" : "top");
+  };
   const { theme, cycle: cycleTheme } = useTheme();
   const [toast, setToast] = useState<string | null>(null);
   const [chooser, setChooser] = useState<{
@@ -91,14 +138,10 @@ function Workspace({
   const [downloads, setDownloads] = useState<
     { name: string; size: number; modified: number }[]
   >([]);
-  const [showDownloads, setShowDownloads] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
-  const [showBookmarks, setShowBookmarks] = useState(false);
   const [history, setHistory] = useState<
     { url: string; title: string; at: number; visits: number }[]
   >([]);
-  const [showHistory, setShowHistory] = useState(false);
-  const [showExtensions, setShowExtensions] = useState(false);
   /**
    * Which tab is holding the keyboard, if any.
    *
@@ -147,8 +190,8 @@ function Workspace({
    */
   const tabHistory = useRef<string[]>([]);
   /** Live tab list for the socket handler, whose closure would otherwise be stale. */
-  const tabsRef = useRef<string[]>([]);
-  tabsRef.current = state?.tabs.map((t) => t.tabId) ?? [];
+  const tabsRef = useRef<TabInfo[]>([]);
+  tabsRef.current = state?.tabs ?? [];
 
   /** Record the tab being left, so closing the next one can come back to it. */
   const remember = (leaving: string | null) => {
@@ -161,7 +204,9 @@ function Workspace({
 
   /** The most recently visited tab that is still open. */
   const previousLiveTab = (excluding: string): string | null => {
-    const open = new Set(tabsRef.current.filter((id) => id !== excluding));
+    const open = new Set(
+      tabsRef.current.map((t) => t.tabId).filter((id) => id !== excluding),
+    );
     for (let i = tabHistory.current.length - 1; i >= 0; i--) {
       const candidate = tabHistory.current[i]!;
       if (open.has(candidate)) return candidate;
@@ -201,9 +246,20 @@ function Workspace({
   useEffect(() => {
     const offStatus = socket.onStatus(setStatus);
     const offMsg = socket.onMessage((msg: ServerMessage) => {
+      // Admins are told that other people's private tabs exist. The dashboard
+      // lists them; here, where a tab is something to open, they are left out.
+      if (msg.type === "hello" || msg.type === "state")
+        msg.state.tabs = msg.state.tabs.filter(
+          (t) => !hiddenFrom(t, self.userId),
+        );
+      else if (
+        (msg.type === "tab.created" || msg.type === "tab.updated") &&
+        hiddenFrom(msg.tab, self.userId)
+      )
+        return;
+      setState((s) => reduce(s, msg));
       switch (msg.type) {
         case "hello": {
-          setState(msg.state);
           // Restore the tab this user was last on: reconnect should feel like
           // nothing happened.
           const preferred =
@@ -222,24 +278,7 @@ function Workspace({
           }
           break;
         }
-        case "state":
-          setState(msg.state);
-          break;
-        case "presence":
-          setState((s) => (s ? { ...s, users: msg.users } : s));
-          break;
         case "tab.created":
-          setState((s) =>
-            s
-              ? {
-                  ...s,
-                  tabs: [
-                    ...s.tabs.filter((t) => t.tabId !== msg.tab.tabId),
-                    msg.tab,
-                  ],
-                }
-              : s,
-          );
           setActiveTabId((cur) => {
             // Follow the new tab only if this user caused it - pressed +, or
             // clicked the link that opened it. Everyone else stays put, which is
@@ -255,9 +294,6 @@ function Workspace({
           });
           break;
         case "tab.closed": {
-          setState((s) =>
-            s ? { ...s, tabs: s.tabs.filter((t) => t.tabId !== msg.tabId) } : s,
-          );
           tabHistory.current = tabHistory.current.filter(
             (id) => id !== msg.tabId,
           );
@@ -273,37 +309,18 @@ function Workspace({
           });
           break;
         }
-        case "tab.updated":
-          setState((s) =>
-            s
-              ? {
-                  ...s,
-                  tabs: s.tabs.map((t) =>
-                    t.tabId === msg.tab.tabId ? msg.tab : t,
-                  ),
-                }
-              : s,
+        case "tab.updated": {
+          const before = tabsRef.current.find(
+            (t) => t.tabId === msg.tab.tabId,
           );
+          if (before && before.private !== msg.tab.private)
+            setToast(
+              msg.tab.private
+                ? "Only you can see this tab now. Website logins and downloads are still shared."
+                : "Everyone can see this tab again.",
+            );
           break;
-        case "tab.navigation":
-          setState((s) =>
-            s
-              ? {
-                  ...s,
-                  tabs: s.tabs.map((t) =>
-                    t.tabId === msg.tabId
-                      ? {
-                          ...t,
-                          url: msg.url,
-                          title: msg.title,
-                          loading: msg.loading,
-                        }
-                      : t,
-                  ),
-                }
-              : s,
-          );
-          break;
+        }
         case "tab.permissions":
           setPermissions((p) => ({ ...p, [msg.tabId]: msg.permission }));
           break;
@@ -311,9 +328,6 @@ function Workspace({
           setCursors((c) => ({ ...c, [msg.tabId]: msg.cursors }));
           break;
         case "browser.status":
-          setState((s) =>
-            s ? { ...s, status: msg.status, restarts: msg.restarts } : s,
-          );
           if (msg.status !== "running") {
             setToast(msg.message ?? `Browser ${msg.status}…`);
           } else {
@@ -332,7 +346,7 @@ function Workspace({
         case "download":
           if (msg.state === "completed") {
             setToast(
-              `Download finished: ${msg.fileName || "file"} - open Downloads to save it`,
+              `${msg.fileName || "A file"} is ready. Open Downloads to save it.`,
             );
             // The file is on the server now; refresh so it can be saved locally.
             void api
@@ -397,11 +411,32 @@ function Workspace({
       offMsg();
       socket.close();
     };
-  }, [socket, subscribe]);
+  }, [socket, subscribe, self.userId]);
 
   useEffect(() => {
-    if (status === "unauthorized") onSignedOut();
-  }, [status, onSignedOut]);
+    if (status === "unauthorized") signedOut();
+  }, [status]);
+
+  /** Hear the tab being looked at: follows tab switches and reconnects. */
+  useEffect(() => {
+    if (!sound || !activeTabId || status !== "open") return;
+    audio.start(activeTabId);
+    socket.onSound = (header, pcm) => audio.push(header, pcm);
+    socket.send({ type: "tab.audio", tabId: activeTabId, on: true });
+    return () => {
+      socket.onSound = null;
+      socket.send({ type: "tab.audio", tabId: activeTabId, on: false });
+    };
+  }, [sound, activeTabId, status, socket, audio]);
+  useEffect(() => () => audio.stop(), [audio]);
+
+  const toggleSound = () => {
+    // Started here and not only in the effect above: browsers allow sound only
+    // from inside the click itself.
+    if (sound) audio.stop();
+    else if (activeTabId) audio.start(activeTabId);
+    setSound(!sound);
+  };
 
   /**
    * Keep the stream's shape matching the stage.
@@ -413,9 +448,11 @@ function Workspace({
    * resizes for free.
    *
    * Only while nobody else is on the tab - the viewport is shared, and reshaping
-   * it under someone else mid-sentence would be rude.
+   * it under someone else mid-sentence would be rude. The same person may have
+   * several windows on it, though: the one they are using decides, or a smaller
+   * window in the background leaves this one with black bars.
    */
-  const lastSent = useRef({ width: 0, height: 0 });
+  const lastSent = useRef({ tabId: "", width: 0, height: 0 });
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -424,24 +461,32 @@ function Workspace({
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const tab = state?.tabs.find((t) => t.tabId === activeRef.current);
-        if (!tab || tab.viewers.length > 1) return;
+        if (!tab || tab.viewers.length > 1 || !document.hasFocus()) return;
         const area = viewportArea();
         // Ignore sub-pixel churn so this cannot oscillate.
         if (
+          tab.tabId === lastSent.current.tabId &&
           Math.abs(area.width - lastSent.current.width) < 8 &&
           Math.abs(area.height - lastSent.current.height) < 8
         )
           return;
-        lastSent.current = area;
+        lastSent.current = { tabId: tab.tabId, ...area };
         socket.send({ type: "tab.resize", tabId: tab.tabId, ...area });
       }, 350);
     };
     const ro = new ResizeObserver(sync);
     ro.observe(el);
+    const onFocus = () => {
+      // Another window may have reshaped the tab meanwhile.
+      lastSent.current = { tabId: "", width: 0, height: 0 };
+      sync();
+    };
+    window.addEventListener("focus", onFocus);
     sync();
     return () => {
       window.clearTimeout(timer);
       ro.disconnect();
+      window.removeEventListener("focus", onFocus);
     };
   }, [socket, state?.tabs, viewportArea]);
 
@@ -483,6 +528,8 @@ function Workspace({
 
   // --- actions -------------------------------------------------------------
 
+  const logout = () => void api.logout().then(signedOut, signedOut);
+
   const selectTab = (tabId: string) => {
     if (tabId === activeTabId) return;
     if (activeTabId) {
@@ -494,11 +541,18 @@ function Workspace({
   };
 
   const activeTab = state?.tabs.find((t) => t.tabId === activeTabId) ?? null;
+  // A tab nobody claimed is anyone's, so it goes with your own.
+  const mine =
+    state?.tabs.filter((t) => !t.ownerId || t.ownerId === self.userId) ?? [];
+  const others = state?.tabs.filter((t) => !mine.includes(t)) ?? [];
   const permission = activeTabId ? permissions[activeTabId] : null;
+  // The live role, not the one from sign-in: an admin can change it meanwhile.
+  const role =
+    state?.users.find((u) => u.userId === self.userId)?.role ?? self.role;
   const canControl =
-    self.role !== "viewer" &&
+    role !== "viewer" &&
     (permission === "control" || permission === "admin");
-  const canCreate = self.role !== "viewer";
+  const canCreate = role !== "viewer";
 
   const navigate = (url: string) => {
     if (activeTabId)
@@ -517,10 +571,14 @@ function Workspace({
       .catch(() => setToast("Could not save the bookmark."));
   };
 
-  const ownerOf = (tab: typeof activeTab) =>
-    tab?.ownerId && tab.ownerId !== self.userId ? tab.ownerId : null;
-  const nameOfUser = (userId: string) =>
-    state?.users.find((u) => u.userId === userId)?.displayName ?? "the owner";
+  /** Whose tab this is, while it is not yours to control. */
+  const watching =
+    activeTab?.ownerId && activeTab.ownerId !== self.userId && !canControl
+      ? (state?.users.find((u) => u.userId === activeTab.ownerId) ?? {
+          displayName: "someone",
+          color: "var(--line)",
+        })
+      : null;
 
   /** Ask the owner of the current tab for control of it. */
   const requestControl = () => {
@@ -663,7 +721,7 @@ function Workspace({
   const onShortcut = (action: string): boolean => {
     const numbered = /^selectTab:(\d)$/.exec(action);
     if (numbered) {
-      const tabs = state?.tabs ?? [];
+      const tabs = [...mine, ...others]; // as they are listed
       const index =
         Number(numbered[1]) === 9 ? tabs.length - 1 : Number(numbered[1]) - 1;
       const target = tabs[index];
@@ -716,17 +774,29 @@ function Workspace({
   }, [activeTabId, state?.tabs, subscribe]);
 
   return (
-    <div className="relative flex h-full flex-col">
+    <div
+      className="browser"
+      data-tabs={side ? "side" : "top"}
+      data-mini={(side && mini) || undefined}
+    >
       {/* Orbit's chrome stays in full screen. What full screen buys is the whole
           display for the page instead of the whole browser window - so the stage
           grows, the server is asked for a bigger stream, and the picture gets
           sharper. Hiding the tab bar and the toolbar as well would take away the
           controls you went full screen to use. */}
       <TabBar
-        tabs={state?.tabs ?? []}
+        mine={mine}
+        others={others}
         activeTabId={activeTabId}
         users={state?.users ?? []}
+        selfUserId={self.userId}
         canCreate={canCreate}
+        side={side}
+        mini={side && mini}
+        onToggleMini={() => {
+          setMini(!mini);
+          stored.set("orbit-tabs-mini", mini ? "0" : "1");
+        }}
         onSelect={selectTab}
         onClose={(tabId) => socket.send({ type: "tab.close", tabId })}
         onCreate={() => socket.send({ type: "tab.create" })}
@@ -740,13 +810,14 @@ function Workspace({
         tab={activeTab}
         canControl={canControl}
         bookmarked={bookmarked}
+        canBookmark={canCreate}
         onToggleBookmark={toggleBookmark}
-        ownerName={
-          // Only worth offering when asking could actually change something.
-          !canControl && ownerOf(activeTab) && self.role !== "viewer"
-            ? nameOfUser(activeTab!.ownerId!)
-            : null
-        }
+        sound={state?.features.audio ? sound : null}
+        onToggleSound={toggleSound}
+        owner={watching}
+        canAsk={role !== "viewer"}
+        side={side}
+        onToggleSide={() => putTabs(!side)}
         requestPending={!!activeTabId && asked.has(activeTabId)}
         onRequestControl={requestControl}
         onNavigate={navigate}
@@ -770,11 +841,11 @@ function Workspace({
             }
             downloadCount={downloads.length}
             onOpenDownloads={() => {
-              setShowDownloads(true);
+              setPanel("downloads");
               refreshDownloads();
             }}
             canInspect={
-              self.role === "admin" && (state?.features.devtools ?? false)
+              role === "admin" && (state?.features.devtools ?? false)
             }
             onInspect={() => {
               if (!activeTabId) return;
@@ -787,8 +858,21 @@ function Workspace({
                   setToast("DevTools is not enabled on this server."),
                 );
             }}
-            isAdmin={self.role === "admin"}
-            onOpenAdmin={() => setShowAdmin(true)}
+            isAdmin={role === "admin"}
+            isPrivate={
+              activeTab?.ownerId === self.userId ? activeTab.private : null
+            }
+            onTogglePrivate={() =>
+              activeTab &&
+              socket.send({
+                type: "tab.private",
+                tabId: activeTab.tabId,
+                on: !activeTab.private,
+              })
+            }
+            side={narrow ? null : side}
+            onSide={putTabs}
+            onOpenAccount={() => setPanel("account")}
             theme={theme}
             onCycleTheme={cycleTheme}
             showMetrics={showMetrics}
@@ -800,18 +884,20 @@ function Workspace({
             onToggleCapture={toggleCapture}
             bookmarkCount={bookmarks.length}
             onOpenBookmarks={() => {
-              setShowBookmarks(true);
+              setPanel("bookmarks");
               refreshBookmarks();
             }}
             onOpenHistory={() => {
-              setShowHistory(true);
+              setPanel("history");
               void api
                 .history()
                 .then((r) => setHistory(r.history))
                 .catch(() => {});
             }}
-            onOpenExtensions={() => setShowExtensions(true)}
-            onNewTab={() => socket.send({ type: "tab.create" })}
+            onOpenExtensions={() => setPanel("extensions")}
+            onNewTab={(isPrivate) =>
+              socket.send({ type: "tab.create", private: isPrivate })
+            }
             onDuplicateTab={() =>
               activeTabId &&
               socket.send({
@@ -820,12 +906,12 @@ function Workspace({
                 action: "duplicate",
               })
             }
-            onLogout={() => void api.logout().then(onSignedOut)}
+            onLogout={logout}
           />
         }
       />
 
-      <main ref={stageRef} className="relative min-h-0 flex-1">
+      <main ref={stageRef} className="stage">
         {activeTab ? (
           <Viewport
             socket={socket}
@@ -854,7 +940,9 @@ function Workspace({
           <Splash
             message={
               state?.status === "running"
-                ? "No tabs open. Press + to create one."
+                ? canCreate
+                  ? "No tabs are open. Open one to begin."
+                  : "No tabs are open yet."
                 : "Waiting for the browser…"
             }
           />
@@ -874,7 +962,14 @@ function Workspace({
                 action,
               })
             }
-            onOpenLink={(url) => socket.send({ type: "tab.create", url })}
+            // What a private tab opens is as private as it is.
+            onOpenLink={(url) =>
+              socket.send({
+                type: "tab.create",
+                url,
+                private: activeTab.private,
+              })
+            }
             onCopyText={(text) =>
               void navigator.clipboard?.writeText(text).catch(() => {})
             }
@@ -909,13 +1004,14 @@ function Workspace({
           />
         )}
 
-        {showBookmarks && (
+        {panel === "bookmarks" && (
           <BookmarksPanel
             bookmarks={bookmarks}
-            onClose={() => setShowBookmarks(false)}
+            canRemove={canCreate}
+            onClose={() => setPanel(null)}
             onOpen={(url) => {
               navigate(url);
-              setShowBookmarks(false);
+              setPanel(null);
             }}
             onRemove={(id) =>
               void api
@@ -926,13 +1022,13 @@ function Workspace({
           />
         )}
 
-        {showHistory && (
+        {panel === "history" && (
           <HistoryPanel
             entries={history}
-            onClose={() => setShowHistory(false)}
+            onClose={() => setPanel(null)}
             onOpen={(url) => {
               navigate(url);
-              setShowHistory(false);
+              setPanel(null);
             }}
             onSearch={(q) =>
               void api
@@ -940,7 +1036,7 @@ function Workspace({
                 .then((r) => setHistory(r.history))
                 .catch(() => {})
             }
-            canClear={self.role === "admin"}
+            canClear={role === "admin"}
             onClear={() =>
               void api
                 .clearHistory()
@@ -955,9 +1051,10 @@ function Workspace({
           <button
             onClick={toggleFullscreen}
             title={`Leave full screen (${altChord("F")})`}
-            className="absolute right-3 top-3 z-30 rounded-full border border-line-2 bg-panel/70 px-3 py-1 text-[11px] text-ink-2 opacity-40 shadow-lg backdrop-blur transition-opacity hover:opacity-100"
+            className="absolute right-3 top-3 z-20 flex items-center gap-2 rounded-full border border-line bg-panel px-4 py-1.5 text-sm font-semibold opacity-50 shadow-lg transition-opacity hover:opacity-100 focus-visible:opacity-100"
           >
-            ⤡ Leave full screen · {altChord("F")}
+            <Icon name="full" />
+            Leave full screen, {altChord("F")}
           </button>
         )}
 
@@ -968,23 +1065,20 @@ function Workspace({
           onSelectTab={selectTab}
         />
 
-        {showExtensions && (
+        {panel === "extensions" && (
           <ExtensionsPanel
             canOpen={canCreate}
-            isAdmin={self.role === "admin"}
-            onClose={() => setShowExtensions(false)}
-            onManage={() => {
-              setShowExtensions(false);
-              setShowAdmin(true);
-            }}
+            isAdmin={role === "admin"}
+            onClose={() => setPanel(null)}
             onError={setToast}
           />
         )}
 
-        {showDownloads && (
+        {panel === "downloads" && (
           <Downloads
             files={downloads}
-            onClose={() => setShowDownloads(false)}
+            canDelete={canCreate}
+            onClose={() => setPanel(null)}
             onRefresh={refreshDownloads}
             onDelete={(name) =>
               void api.deleteDownload(name).then(refreshDownloads)
@@ -992,13 +1086,16 @@ function Workspace({
           />
         )}
 
-        {showAdmin && state && (
-          <Admin
-            state={state}
-            metrics={metrics}
-            onClose={() => setShowAdmin(false)}
-            onCloseTab={(tabId) => socket.send({ type: "tab.close", tabId })}
-            onCreateTab={() => socket.send({ type: "tab.create" })}
+        {panel === "account" && (
+          <AccountPanel
+            self={self}
+            role={role}
+            color={
+              state?.users.find((u) => u.userId === self.userId)?.color ??
+              "var(--line)"
+            }
+            onClose={() => setPanel(null)}
+            onLogout={logout}
           />
         )}
 
@@ -1028,7 +1125,7 @@ function Workspace({
         )}
 
         {toast && (
-          <div className="absolute bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-md bg-elev px-4 py-2 text-xs shadow-lg">
+          <div className="toast" role="status" key={toast}>
             {toast}
           </div>
         )}
@@ -1037,6 +1134,9 @@ function Workspace({
       <StatusBar
         users={state?.users ?? []}
         tabs={state?.tabs ?? []}
+        activeTabId={activeTabId}
+        side={side}
+        onSelectTab={selectTab}
         browserStatus={state?.status ?? "starting"}
         selfUserId={self.userId}
         status={status}
@@ -1063,23 +1163,28 @@ function FileChooser({
   onCancel: () => void;
 }) {
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center bg-stage/60 p-4">
-      <div className="w-full max-w-sm rounded-lg border border-line-2 bg-panel p-4">
-        <h3 className="text-sm font-semibold">The page is asking for a file</h3>
-        <p className="mt-1 text-xs text-ink-2">
-          Your selection is uploaded to the server, then attached to the page's
-          file input.
+    <div className="absolute inset-0 z-40 grid place-items-center bg-stage/70 p-4">
+      <div
+        role="dialog"
+        aria-labelledby="chooser-title"
+        className="w-full max-w-sm rounded-(--r) border border-line bg-panel p-5 shadow-2xl"
+      >
+        <h2 id="chooser-title" className="text-lg font-bold">
+          This page is asking for a file
+        </h2>
+        <p className="mt-1 text-sm text-ink-2">
+          What you pick is uploaded to the server first. Everyone here shares
+          uploads.
         </p>
         <input
           type="file"
           multiple={multiple}
-          className="mt-3 w-full text-xs"
+          aria-label="Choose a file"
+          autoFocus
+          className="mt-4 w-full text-sm file:mr-3 file:rounded-[10px] file:border-0 file:bg-ink file:px-4 file:py-2 file:font-semibold file:text-(--on)"
           onChange={(e) => onPick(Array.from(e.target.files ?? []))}
         />
-        <button
-          onClick={onCancel}
-          className="mt-3 rounded bg-elev px-3 py-1.5 text-xs hover:bg-elev-2"
-        >
+        <button onClick={onCancel} className="btn btn-soft mt-4">
           Cancel
         </button>
       </div>
@@ -1088,7 +1193,7 @@ function FileChooser({
 }
 
 const Splash = ({ message }: { message: string }) => (
-  <div className="flex h-full items-center justify-center text-sm text-ink-3">
+  <div className="flex h-full items-center justify-center text-ink-2">
     {message}
   </div>
 );

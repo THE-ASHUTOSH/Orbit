@@ -12,9 +12,31 @@
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Read .env before deriving the URL so APP_PORT set there is honoured. An
-# explicit `if` rather than `&&` because this runs at top level under `set -e`.
-if [ -f .env ]; then set -a; . ./.env; set +a; fi
+# Export what .env says, without running it.
+#
+# Not `. ./.env`: that is a shell script as far as bash is concerned, so a
+# password containing $, & or a space was changed, or partly executed. Follows
+# the rules docker compose uses for the same file.
+load_dotenv() {
+  [ -f .env ] || return 0
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key="${BASH_REMATCH[2]}"
+    value="${BASH_REMATCH[3]}"
+    if [[ "$value" =~ ^\'([^\']*)\' ]] || [[ "$value" =~ ^\"([^\"]*)\" ]]; then
+      value="${BASH_REMATCH[1]}"
+    else
+      value="${value%%[[:space:]]#*}"
+      value="${value%"${value##*[![:space:]]}"}"
+    fi
+    export "$key=$value"
+  done < .env
+}
+
+# Read before deriving the URL so APP_PORT set there is honoured.
+load_dotenv
 PORT="${APP_PORT:-3030}"
 LOCAL="http://127.0.0.1:${PORT}"
 # Must match volumes.browser-data.name in docker-compose.yml. Backup and restore
@@ -34,22 +56,46 @@ die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 info() { printf '\033[36m>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m!\033[0m %s\n' "$*" >&2; }
 
-# The address other machines on the network can reach.
+# The address other machines on the network can reach, or nothing if there is none.
 lan_ip() {
   local ip=""
   case "$(uname -s)" in
     Darwin)
-      for dev in en0 en1 en2; do
+      # The connection in use first. A VPN has no such address, hence the rest.
+      for dev in "$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')" en0 en1 en2; do
         ip="$(ipconfig getifaddr "$dev" 2>/dev/null || true)"
         [ -n "$ip" ] && break
       done
       ;;
     *)
-      ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')"
+      # Windows, from Git Bash or WSL: the default route with the lowest metric.
+      ip="$(route.exe print -4 0.0.0.0 2>/dev/null | tr -d '\r' |
+        awk '$1 == "0.0.0.0" && $5 ~ /^[0-9]+$/ && (best == "" || $5 + 0 < best) {best = $5 + 0; ip = $4} END {print ip}')"
+      [ -n "$ip" ] || ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')"
       [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
       ;;
   esac
-  printf '%s' "${ip:-127.0.0.1}"
+  printf '%s' "$ip"
+}
+
+# make_zip <folder> <file.zip>: the folder's contents, without the folder itself.
+#
+# Git Bash on Windows has no zip. The tar that comes with Windows and with macOS
+# writes one when the name ends in .zip; GNU tar does not.
+make_zip() {
+  local out tar
+  out="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+  if command -v zip >/dev/null 2>&1; then
+    (cd "$1" && zip -qr "$out" .)
+    return
+  fi
+  for tar in "$(cygpath -u "${SYSTEMROOT:-}/System32/tar.exe" 2>/dev/null)" bsdtar tar; do
+    "$tar" --version 2>/dev/null | grep -q bsdtar || continue
+    "$tar" -a -cf "$out" -C "$1" .
+    return
+  done
+  warn "nothing here can make a zip file - install 'zip'"
+  return 1
 }
 
 pretty() { if command -v python3 >/dev/null 2>&1; then python3 -m json.tool 2>/dev/null || cat; else cat; fi; }
@@ -106,7 +152,7 @@ env_template() {
 # on; .env.example documents what each one costs and how to trade it down.
 SESSION_SECRET=${1}
 ADMIN_USERNAME=admin
-ADMIN_PASSWORD=${2}
+ADMIN_PASSWORD='${2}'
 LOG_LEVEL=info
 
 # Streaming: 1080p at 45fps, quality 100, pinned. Right for a LAN; over the
@@ -153,6 +199,8 @@ ensure_env() {
   read -rsp "  again: " pw2; echo
   [ "$pw" = "$pw2" ] || die "passwords did not match"
   [ "${#pw}" -ge 8 ] || die "password must be at least 8 characters"
+  # .env has no way to write one that bash and docker compose both understand.
+  case "$pw" in *\'*) die "the first password cannot contain a single quote (')" ;; esac
   env_template "$(openssl rand -hex 32)" "$pw" > .env
   chmod 600 .env
   info "wrote .env (chmod 600) - the same settings this project runs on"
@@ -160,9 +208,17 @@ ensure_env() {
 
 load_env() {
   [ -f .env ] || die "no .env - run: ./orbit up"
-  set -a; . ./.env; set +a
+  load_dotenv
   : "${ADMIN_USERNAME:=admin}"
 }
+
+# A string as the inside of a JSON string literal.
+json_escape() {
+  local s="${1//\\/\\\\}"
+  printf '%s' "${s//\"/\\\"}"
+}
+
+json_credentials() { printf '{"username":"%s","password":"%s"}' "$(json_escape "$1")" "$(json_escape "$2")"; }
 
 # Authenticated admin session, as a Cookie header value.
 login() {
@@ -170,7 +226,7 @@ login() {
   local cookie
   cookie="$(curl -s -i -X POST "${LOCAL}/api/auth/login" \
       -H 'Content-Type: application/json' \
-      -d "{\"username\":\"${ADMIN_USERNAME}\",\"password\":\"${ADMIN_PASSWORD}\"}" \
+      -d "$(json_credentials "$ADMIN_USERNAME" "$ADMIN_PASSWORD")" \
     | grep -i '^set-cookie:' | sed 's/.*: //; s/;.*//' | tr -d '\r')"
   if [ -z "$cookie" ]; then
     die "login failed as '${ADMIN_USERNAME}'.
@@ -202,7 +258,6 @@ wait_healthy() {
 sync_default_extensions() {
   [ -n "$DEFAULT_EXTENSIONS" ] || return 0
   command -v git >/dev/null 2>&1 || { warn "git not found - skipping default extensions"; return 0; }
-  command -v zip >/dev/null 2>&1 || { warn "zip not found - skipping default extensions"; return 0; }
   mkdir -p "$EXT_CACHE"
 
   # One tolerant login for the whole sweep. Failing to log in is a warning here,
@@ -210,7 +265,7 @@ sync_default_extensions() {
   local cookie
   cookie="$( (load_env; curl -s -i -m 5 -X POST "${LOCAL}/api/auth/login" \
       -H 'Content-Type: application/json' \
-      -d "{\"username\":\"${ADMIN_USERNAME}\",\"password\":\"${ADMIN_PASSWORD}\"}" \
+      -d "$(json_credentials "$ADMIN_USERNAME" "$ADMIN_PASSWORD")" \
     | grep -i '^set-cookie:' | sed 's/.*: //; s/;.*//' | tr -d '\r') 2>/dev/null || true)"
   [ -n "$cookie" ] || { warn "could not sign in to install default extensions - skipping"; return 0; }
 
@@ -253,11 +308,9 @@ sync_default_extensions() {
     local tmp zipfile reply
     tmp="$(mktemp -d)"
     zipfile="${tmp}/${name}.zip"
-    # Zip the contents, not the wrapper directory - the server unpacks it as the
-    # extension root.
-    ( cd "$manifest_dir" && zip -qr "$zipfile" . ) 2>/dev/null
+    make_zip "$manifest_dir" "$zipfile" || { warn "could not package ${name} - skipping"; rm -rf "$tmp"; continue; }
     reply="$(curl -s -m 30 -X POST "${LOCAL}/api/admin/extensions/${name}.zip" \
-      -H "Cookie: $cookie" --data-binary "@${zipfile}" 2>/dev/null || true)"
+      -H "Cookie: $cookie" --data-binary @- <"$zipfile" 2>/dev/null || true)"
     rm -rf "$tmp"
     # curl exits 0 for an error response, so judge it by the body.
     # This route answers with the extension it unpacked; anything else is a
@@ -489,17 +542,20 @@ cmd_ext() {
       [ -e "$src" ] || die "no such path: $src"
       local zip="$src" tmp=""
       if [ -d "$src" ]; then
-        command -v zip >/dev/null 2>&1 || die "the 'zip' command is needed to package a folder"
         [ -f "$src/manifest.json" ] || die "$src has no manifest.json - point me at the unpacked extension"
         tmp="$(mktemp -d)"; zip="${tmp}/$(basename "$src").zip"
-        # Zip the contents, not the wrapper folder.
-        (cd "$src" && zip -qr "$zip" .)
+        make_zip "$src" "$zip" || die "could not package $src"
         info "packaged $(basename "$src") ($(du -h "$zip" | cut -f1))"
       fi
-      local name; name="$(basename "$zip")"
-      curl -s -X POST "${LOCAL}/api/admin/extensions/${name}" -H "Cookie: $(login)" --data-binary "@${zip}" | pretty
-      [ -n "$tmp" ] && rm -rf "$tmp"
-      info "installed - apply it with: ./orbit restart"
+      # The name goes into an address, where a space is not allowed.
+      local name reply; name="$(basename "$zip" | tr -c 'A-Za-z0-9._\n-' '-')"
+      reply="$(curl -s -X POST "${LOCAL}/api/admin/extensions/${name}" -H "Cookie: $(login)" --data-binary @- <"$zip" || true)"
+      [ -z "$tmp" ] || rm -rf "$tmp"
+      printf '%s' "$reply" | pretty
+      case "$reply" in
+        *'"extension"'*) info "installed - apply it with: ./orbit restart" ;;
+        *) die "install failed" ;;
+      esac
       ;;
     store)
       local ref="${1:-}"
@@ -539,7 +595,9 @@ cmd_status() {
 
 cmd_url() {
   printf '\n  open on this machine:  %s\n' "$LOCAL"
-  printf '  open on the LAN:       http://%s:%s\n\n' "$(lan_ip)" "$PORT"
+  local ip; ip="$(lan_ip)"
+  if [ -n "$ip" ]; then printf '  open on the LAN:       http://%s:%s\n\n' "$ip" "$PORT"
+  else printf '  open on the LAN:       no network found - connect to one, then: ./orbit url\n\n'; fi
 }
 
 cmd_logs() { docker compose logs -f --tail="${1:-100}" app; }
@@ -554,7 +612,7 @@ cmd_user() {
   [ "$pw" = "$pw2" ] || die "passwords did not match"
   curl -s -X POST "${LOCAL}/api/admin/users" -H "Cookie: $(login)" \
     -H 'Content-Type: application/json' \
-    -d "{\"username\":\"${username}\",\"password\":\"${pw}\",\"role\":\"${role}\"}" | pretty
+    -d "{\"username\":\"$(json_escape "$username")\",\"password\":\"$(json_escape "$pw")\",\"role\":\"${role}\"}" | pretty
 }
 
 cmd_users() { curl -s "${LOCAL}/api/admin/users" -H "Cookie: $(login)" | pretty; }

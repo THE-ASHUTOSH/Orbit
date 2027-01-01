@@ -137,6 +137,12 @@ JPEG is independently decodable so there is no keyframe to wait for.
 Late joiners get an explicit keyframe (`Page.captureScreenshot`), because
 screencast is repaint-driven and a quiet page would otherwise show them nothing.
 
+Sound works the same way beside it (`AudioManager`): a tab is recorded from its
+first listener to its last, silence is not sent, and a client that is backed up
+misses sound rather than hearing it late. Someone who is listening gets pictures
+only while little is queued (16 KB), so on a slow link the picture slows down first. Each person switches it on for
+themselves and hears only the tab they are looking at.
+
 ## Data
 
 | State | Where | Why |
@@ -172,6 +178,8 @@ Hidden buttons are a courtesy; `canControlTab()` is the control. Covered by
 | Chromium wedges (alive, unresponsive) | `HealthMonitor` fails 3 consecutive `Browser.getVersion` probes → restart. |
 | Chromium cannot start at all | Backoff to 60s, gives up after 8 attempts with status `crashed`, so it does not pin a CPU forever. |
 | A page opens `alert()` | Dismissed automatically - a blocking dialog would freeze that tab's stream for every viewer. |
+| The sound recorder page closes | It is opened again and every tab somebody was listening to is recorded again. |
+| The sound extension crashes | Chromium will not start it again: the speaker button disappears and the log says so, until the browser is restarted. |
 | Client too slow for the frame rate | Frames dropped for that client only. |
 | Client floods messages | Token bucket per connection; `rate_limited` error, then socket close for a persistent offender. |
 | SIGTERM | Stop accepting connections → notify clients → stop streams → `Browser.close` (flushes the profile) → close database. |

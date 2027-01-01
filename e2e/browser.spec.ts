@@ -49,7 +49,7 @@ async function signIn(page: Page, username = USERNAME, password = PASSWORD) {
   await page.goto('/');
   await page.getByLabel('Username').fill(username);
   await page.getByLabel('Password').fill(password);
-  await page.getByRole('button', { name: 'Login' }).click();
+  await page.getByRole('button', { name: 'Sign in' }).click();
   // The ⋮ menu only exists once signed in; sign-out lives inside it now.
   await expect(page.getByRole('button', { name: 'Menu' })).toBeVisible();
   if (username === USERNAME) await page.context().storageState({ path: SESSION_STATE });
@@ -98,6 +98,28 @@ async function addressBar(page: Page) {
  * itself is always intercepted.
  */
 const stage = (page: Page) => page.getByRole('textbox', { name: /Remote browser viewport/ });
+
+const PERSON_PASSWORD = 'a-test-password';
+
+/** Runs `use` with an extra account around, made and removed by the admin on `page`. */
+async function withPerson(page: Page, username: string, use: () => Promise<void>) {
+  const made = await page.evaluate(
+    async ([u, p]) => {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: u, password: p, role: 'user' }),
+      });
+      return ((await res.json()) as { user: { userId: string } }).user.userId;
+    },
+    [username, PERSON_PASSWORD],
+  );
+  try {
+    await use();
+  } finally {
+    await page.evaluate((id) => fetch(`/api/admin/users/${id}`, { method: 'DELETE' }), made);
+  }
+}
 
 /**
  * Leave the shared browser as it was found: one tab, parked on a page that does
@@ -370,7 +392,7 @@ test.describe('orbit UI', () => {
     await tabs.last().click();
 
     await page.getByRole('button', { name: 'Menu' }).click();
-    await page.getByRole('menuitem', { name: /Capture keyboard/ }).click();
+    await page.getByRole('menuitemcheckbox', { name: /Capture keyboard/ }).click();
 
     await expect(captured).toBeVisible();
     // 127.0.0.1 is a secure context, so the real lock is available here.
@@ -436,10 +458,12 @@ test.describe('orbit UI', () => {
 
       // The owner opens a tab. It is theirs.
       const ownerTabs = ownerPage.locator('div[title*="tab_"]');
+      // Your own tabs are listed before other people's, so the newest is not the last.
+      const ownTab = ownerPage.locator('div[title*="tab_"][data-on]');
       const beforeCount = await ownerTabs.count();
       await ownerPage.getByRole('button', { name: 'New tab' }).click();
       await expect(ownerTabs).toHaveCount(beforeCount + 1);
-      const tabId = (await ownerTabs.last().getAttribute('title'))!.match(/tab_[0-9A-Z]+/)![0];
+      const tabId = (await ownTab.getAttribute('title'))!.match(/tab_[0-9A-Z]+/)![0];
 
       // The other user can watch it, and is told whose it is.
       const askerTab = askerPage.locator(`div[title*="${tabId}"]`);
@@ -463,8 +487,8 @@ test.describe('orbit UI', () => {
       await expect(prompt).toHaveCount(0);
 
       // Tidy up: the tab, then the two accounts.
-      await ownerTabs.last().hover();
-      await ownerTabs.last().getByRole('button', { name: 'Close tab' }).click();
+      await ownTab.hover();
+      await ownTab.getByRole('button', { name: 'Close tab' }).click();
       await expect(ownerTabs).toHaveCount(beforeCount);
     } finally {
       await adminPage.evaluate(async (names) => {
@@ -486,7 +510,7 @@ test.describe('orbit UI', () => {
     await expect(tabs.first()).toBeVisible();
 
     await page.getByRole('button', { name: 'Menu' }).click();
-    await page.getByRole('menuitem', { name: /Full screen/ }).click();
+    await page.getByRole('menuitemcheckbox', { name: /Full screen/ }).click();
 
     /**
      * The display is taken - and on a real machine that is what buys the page
@@ -660,7 +684,7 @@ test.describe('orbit UI', () => {
     }
 
     await page.getByRole('button', { name: 'Menu' }).click();
-    await page.getByRole('menuitem', { name: /Full screen/ }).click();
+    await page.getByRole('menuitemcheckbox', { name: /Full screen/ }).click();
     await expect.poll(async () => (await geometry(tabId)).black, { timeout: 20_000 }).toBeLessThan(50);
     await page.getByRole('button', { name: /Leave full screen/ }).click();
     await expect.poll(settled, { timeout: 25_000 }).toBe(created);
@@ -668,6 +692,48 @@ test.describe('orbit UI', () => {
     const last = tabs.last();
     await last.hover();
     await last.getByRole('button', { name: 'Close tab' }).click();
+    await expect(tabs).toHaveCount(before);
+  });
+
+  test('with two windows of one person open, the tab fits the one in use', async ({ page, context }) => {
+    // Playwright tells every page it is focused, so say here which one is.
+    const use = async (inUse: Page, other: Page) => {
+      const focus = (focused: boolean) => {
+        document.hasFocus = () => focused;
+        window.dispatchEvent(new Event(focused ? 'focus' : 'blur'));
+      };
+      await other.evaluate(focus, false);
+      await inUse.evaluate(focus, true);
+    };
+    /** Height / width: of the picture, and of the room this window has for it. */
+    const shapes = (p: Page) =>
+      p.evaluate(() => {
+        const canvas = document.querySelector('canvas')!;
+        const room = document.querySelector('main')!;
+        return Math.abs(canvas.height / canvas.width - room.clientHeight / room.clientWidth);
+      });
+    const fits = (p: Page) => expect.poll(() => shapes(p), { timeout: 8_000 }).toBeLessThan(0.03);
+
+    await signIn(page);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const short = await context.newPage();
+    await short.setViewportSize({ width: 1280, height: 500 });
+    await signIn(short);
+    const tabs = page.locator('div[title*="tab_"]');
+    const before = await tabs.count();
+
+    // Both windows follow the new tab, and both ask for their own shape.
+    await use(short, page);
+    await short.getByRole('button', { name: 'New tab' }).click();
+    await expect(tabs).toHaveCount(before + 1);
+    await fits(short);
+    await use(page, short);
+    await fits(page);
+    await use(short, page);
+    await fits(short);
+
+    await tabs.last().hover();
+    await tabs.last().getByRole('button', { name: 'Close tab' }).click();
     await expect(tabs).toHaveCount(before);
   });
 
@@ -691,12 +757,247 @@ test.describe('orbit UI', () => {
     await expect(page.getByRole('status', { name: 'Loading' })).toHaveCount(0);
   });
 
+  test('the speaker button plays the tab being looked at, and only when asked', async ({ page }) => {
+    // What this page asks the server for, and how loud the sound it plays is.
+    const asked: { tabId: string; on: boolean }[] = [];
+    page.on('websocket', (ws) =>
+      ws.on('framesent', ({ payload }) => {
+        if (String(payload).includes('"tab.audio"')) asked.push(JSON.parse(String(payload)));
+      }),
+    );
+    await page.addInitScript(() => {
+      const w = window as unknown as { played: number[] };
+      w.played = [];
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        w.played.push(this.buffer!.getChannelData(0).reduce((m, v) => Math.max(m, Math.abs(v)), 0));
+        return start.apply(this, args);
+      };
+    });
+    /** Loudest piece of sound played in the next 700 ms. */
+    const loudness = () =>
+      page.evaluate(async () => {
+        const w = window as unknown as { played: number[] };
+        w.played = [];
+        await new Promise((r) => setTimeout(r, 700));
+        return Math.max(0, ...w.played);
+      });
+
+    await signIn(page);
+    const tabs = page.locator('div[title*="tab_"]');
+    const before = await tabs.count();
+    await page.getByRole('button', { name: 'New tab' }).click();
+    await expect(tabs).toHaveCount(before + 1);
+    const bar = await addressBar(page);
+    await bar.fill(`${REMOTE_SELFTEST}?tone=440`);
+    await bar.press('Enter');
+
+    const speakerOn = page.getByRole('button', { name: 'Turn sound on' });
+    const speakerOff = page.getByRole('button', { name: 'Turn sound off' });
+    await expect(speakerOn).toBeVisible();
+    expect(await loudness()).toBe(0);
+    expect(asked, 'sound is off until somebody clicks').toEqual([]);
+
+    await speakerOn.click();
+    await expect(speakerOff).toBeVisible();
+    await expect.poll(loudness, { timeout: 20_000 }).toBeGreaterThan(0.1);
+    const first = asked.at(-1)!;
+    expect(first.on).toBe(true);
+
+    // A new, silent tab: the sound moves with the person, so this one is quiet.
+    await page.getByRole('button', { name: 'New tab' }).click();
+    await expect(tabs).toHaveCount(before + 2);
+    await expect.poll(() => asked.at(-1)).toMatchObject({ on: true });
+    await expect.poll(() => asked.at(-1)!.tabId).not.toBe(first.tabId);
+    expect(asked.at(-2)).toEqual({ type: 'tab.audio', tabId: first.tabId, on: false });
+    await expect.poll(loudness).toBe(0);
+
+    // And back again, without another click on the speaker.
+    await tabs.nth(before).click();
+    await expect.poll(loudness, { timeout: 20_000 }).toBeGreaterThan(0.1);
+
+    await speakerOff.click();
+    await expect(speakerOn).toBeVisible();
+    await expect.poll(loudness).toBe(0);
+
+    for (const left of [before + 1, before]) {
+      await tabs.last().hover();
+      await tabs.last().getByRole('button', { name: 'Close tab' }).click();
+      await expect(tabs).toHaveCount(left);
+    }
+  });
+
   test('rejects a bad password without revealing whether the user exists', async ({ page }) => {
     await page.goto('/');
     await page.getByLabel('Username').fill('definitely-not-a-user');
     await page.getByLabel('Password').fill('wrong-password');
-    await page.getByRole('button', { name: 'Login' }).click();
+    await page.getByRole('button', { name: 'Sign in' }).click();
     await expect(page.getByText('Incorrect username or password.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Menu' })).toHaveCount(0);
+  });
+
+  test('every address needs a sign-in, and /admin needs an admin', async ({ page, browser }) => {
+    for (const [asked, sent] of [
+      ['/browser', '/login'],
+      ['/admin', '/login?next=/admin'],
+      ['/anything', '/login'],
+    ] as const) {
+      await page.goto(asked);
+      expect(new URL(page.url()).href.replace(new URL(page.url()).origin, '')).toBe(sent);
+      await expect(page.getByLabel('Username')).toBeVisible();
+      await expect(page.locator('canvas')).toHaveCount(0);
+    }
+
+    // Signing in goes on to the page that was asked for.
+    await page.goto('/admin');
+    await page.getByLabel('Username').fill(USERNAME);
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page.getByRole('heading', { name: /here now/ })).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/admin');
+
+    // Someone who is not an admin ends up in the browser instead.
+    const name = `visitor-${Date.now()}`;
+    await withPerson(page, name, async () => {
+      const context = await browser.newContext();
+      const visitor = await context.newPage();
+      await signIn(visitor, name, PERSON_PASSWORD);
+      await visitor.goto('/admin');
+      await expect(visitor.getByRole('button', { name: 'Menu' })).toBeVisible();
+      expect(new URL(visitor.url()).pathname).toBe('/browser');
+      await context.close();
+    });
+  });
+
+  test('tabs go on the left or on top, and the choice is remembered', async ({ page }) => {
+    await signIn(page);
+    const first = page.locator('div[title*="tab_"]').first();
+    const stageBox = async () => (await page.locator('main').boundingBox())!;
+    const isLeft = async () => {
+      const tab = (await first.boundingBox())!;
+      return tab.x + tab.width <= (await stageBox()).x + 1;
+    };
+
+    await expect.poll(isLeft).toBe(true);
+    const narrow = (await stageBox()).width;
+    await page.getByRole('button', { name: 'Put tabs on top' }).click();
+    await expect.poll(isLeft).toBe(false);
+    expect((await stageBox()).width).toBeGreaterThan(narrow);
+    await page.reload();
+    await expect(first).toBeVisible();
+    expect(await isLeft()).toBe(false);
+
+    await page.getByRole('button', { name: 'Put tabs on the left' }).click();
+    await expect.poll(isLeft).toBe(true);
+
+    // Shrunk to icons, the tabs still have names and can be reached by keyboard.
+    const named = page.getByRole('tab');
+    const count = await named.count();
+    await page.getByRole('button', { name: 'Shrink the tab list to icons' }).click();
+    await expect.poll(async () => (await first.boundingBox())!.width).toBeLessThan(70);
+    expect(await named.count()).toBe(count);
+    await named.first().focus();
+    await expect(named.first()).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(first).toHaveAttribute('data-on', 'true');
+
+    // A phone only has room on top, whatever was chosen.
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect.poll(isLeft).toBe(false);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  test('a private tab is nobody else\'s to see, and an admin can still close it', async ({ page, browser }) => {
+    await signIn(page);
+    const name = `private-${Date.now()}`;
+    await withPerson(page, name, async () => {
+      const context = await browser.newContext();
+      const owner = await context.newPage();
+      await signIn(owner, name, PERSON_PASSWORD);
+      const all = owner.locator('div[title*="tab_"]');
+      const before = await all.count();
+      await owner.getByRole('button', { name: 'New tab' }).click();
+      await expect(all).toHaveCount(before + 1);
+      // The one they are on, and it is theirs.
+      const tab = owner.locator(`div[title*="Opened by ${name}"][data-on]`);
+      await expect(tab).toHaveCount(1);
+      await (await addressBar(owner)).fill(REMOTE_SELFTEST);
+      await (await addressBar(owner)).press('Enter');
+      await expect.poll(() => canvasHasContent(owner), { timeout: 30_000 }).toBe(true);
+      const id = (await tab.getAttribute('title'))!.match(/tab_[0-9A-Z]+/)![0];
+
+      // Everybody sees it, and the admin is even looking at it.
+      const seen = page.locator(`div[title*="${id}"]`);
+      await seen.click();
+      await expect(seen).toHaveAttribute('data-on', 'true');
+
+      await owner.getByRole('button', { name: 'Menu' }).click();
+      await owner.getByRole('menuitemcheckbox', { name: 'Only I can see this tab' }).click();
+      await expect(owner.getByText('Only you can see this tab now.', { exact: false })).toBeVisible();
+      await expect(seen).toHaveCount(0);
+      await expect(tab).toHaveCount(1);
+
+      // The dashboard says there is one, whose it is, and nothing else about it.
+      await page.goto('/admin#tabs');
+      const row = page.getByRole('listitem').filter({ hasText: 'Private tab' }).filter({ hasText: name });
+      await expect(row).toBeVisible();
+      await expect(row).not.toContainText('selftest');
+
+      // Closing asks first: one click is not enough.
+      await row.getByRole('button', { name: 'Close' }).click();
+      await expect(row.getByRole('button', { name: 'Close it?' })).toBeVisible();
+      await expect(tab).toHaveCount(1);
+      await row.getByRole('button', { name: 'Close it?' }).click();
+      await expect(row).toHaveCount(0);
+      await expect(owner.locator(`div[title*="${id}"]`)).toHaveCount(0);
+      await context.close();
+    });
+  });
+
+  test('the dashboard adds, changes, pauses and removes people', async ({ page }) => {
+    await signIn(page);
+    const name = `person-${Date.now()}`;
+    await page.goto('/admin#people');
+    await page.getByRole('button', { name: 'Add person' }).click();
+    await page.getByLabel('Username').fill(name);
+    await page.getByLabel(/First password/).fill(PERSON_PASSWORD);
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const row = page.getByRole('listitem').filter({ hasText: name });
+    await expect(row).toBeVisible();
+
+    const account = () =>
+      page.evaluate(async (n) => {
+        const { users } = await (await fetch('/api/admin/users')).json();
+        return (users as { username: string; role: string; disabled: boolean }[]).find((u) => u.username === n) ?? null;
+      }, name);
+
+    await row.getByRole('combobox').selectOption('viewer');
+    await expect.poll(async () => (await account())?.role).toBe('viewer');
+
+    await row.getByRole('button', { name: 'Pause' }).click();
+    expect((await account())?.disabled).toBe(false);
+    await row.getByRole('button', { name: 'Pause them?' }).click();
+    await expect(row).toContainText('Paused');
+    expect((await account())?.disabled).toBe(true);
+    await row.getByRole('button', { name: 'Unpause' }).click();
+    await expect.poll(async () => (await account())?.disabled).toBe(false);
+
+    await row.getByRole('button', { name: 'Remove' }).click();
+    await row.getByRole('button', { name: 'Remove?' }).click();
+    await expect(row).toHaveCount(0);
+    expect(await account()).toBeNull();
+
+    // Every page opens, and none is wider than the window.
+    for (const [link, heading] of [
+      ['Overview', /here now/],
+      ['Tabs', 'Tabs'],
+      ['Activity', 'Activity'],
+      ['Security', 'Security'],
+      ['Browser', 'Browser'],
+    ] as const) {
+      await page.getByRole('link', { name: link, exact: true }).click();
+      await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    }
   });
 });

@@ -18,6 +18,8 @@ function findChromium(): string {
     '/usr/bin/google-chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   ];
   return candidates.find((c) => existsSync(c)) ?? 'chromium';
 }
@@ -164,6 +166,8 @@ export const config = {
    */
   tabOwnership: process.env.TAB_OWNERSHIP !== 'false' && process.env.TAB_OWNERSHIP !== '0',
 
+  /** Sound from tabs, for people who switch it on. See browser/AudioManager.ts. */
+  audioEnabled: bool(process.env.AUDIO_ENABLED, true),
   clipboardEnabled: bool(process.env.CLIPBOARD_ENABLED, true),
   downloadsEnabled: bool(process.env.DOWNLOADS_ENABLED, true),
   uploadsEnabled: bool(process.env.UPLOADS_ENABLED, true),

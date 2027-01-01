@@ -12,8 +12,7 @@
  * and an automation framework's page abstraction actively gets in the way.
  */
 import { EventEmitter } from 'node:events';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
+import { createServer, type AddressInfo } from 'node:net';
 import WebSocket from 'ws';
 import { log } from '../log.js';
 
@@ -63,26 +62,16 @@ export async function discoverEndpoint(port: number, timeoutMs = 20_000): Promis
   throw new Error(`CDP endpoint not reachable on 127.0.0.1:${port}: ${String(lastErr)}`);
 }
 
-/**
- * Resolve the endpoint from the profile's DevToolsActivePort file, which
- * Chromium writes once it is listening. This is the only way to use
- * --remote-debugging-port=0 (an OS-assigned port), which in turn is the only way
- * to be immune to port collisions - two instances on one machine, a test running
- * next to a dev server, a second container sharing the host network.
- */
-export async function readActivePortEndpoint(profileDir: string, timeoutMs = 20_000): Promise<string> {
-  const file = path.join(profileDir, 'DevToolsActivePort');
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const [port, wsPath] = (await readFile(file, 'utf8')).split('\n');
-      if (port && wsPath) return `ws://127.0.0.1:${port.trim()}${wsPath.trim()}`;
-    } catch {
-      /* not written yet */
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`chromium never reported a debugging port in ${file}`);
+/** A loopback port nothing is listening on right now. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
 }
 
 export class CdpConnection extends EventEmitter {

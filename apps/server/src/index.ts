@@ -7,14 +7,15 @@
  */
 import http from 'node:http';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
-import express from 'express';
 import { config, configWarnings } from './config.js';
 import { log } from './log.js';
 import { closeDatabase, openDatabase } from './db.js';
 import { Runtime } from './runtime.js';
 import { Hub } from './ws/hub.js';
 import { buildApp } from './api/routes.js';
+import { mountPages } from './api/pages.js';
 import { MdnsResponder, lanAddress } from './mdns.js';
 import { handleDevtoolsUpgrade } from './api/devtools.js';
 
@@ -47,18 +48,10 @@ export async function startServer(opts: { waitForBrowser?: boolean } = {}): Prom
   const hub = new Hub(rt);
   rt.bindHub(hub);
 
-  // Static frontend, same origin as the API and the WebSocket. Anything not
-  // matched by /api or /ws falls through to index.html for client-side routing.
+  // Static frontend, same origin as the API and the WebSocket.
   const webRoot = resolveWebRoot();
   if (webRoot) {
-    app.use(express.static(webRoot, { index: false, maxAge: '1h', etag: true }));
-    app.get(/^\/(?!api\/|ws).*/, (_req, res) => {
-      // The entry document names the hashed asset files, so caching it means a
-      // client can keep loading yesterday's bundle after a deploy. Assets are
-      // content-hashed and stay cacheable; only this must always be fresh.
-      res.setHeader('Cache-Control', 'no-store');
-      res.sendFile(path.join(webRoot, 'index.html'));
-    });
+    mountPages(app, webRoot);
     log.info('serving frontend', { webRoot });
   } else {
     log.warn('frontend build not found - API only (run: npm run build)');
@@ -127,8 +120,9 @@ async function main(): Promise<void> {
 }
 
 // Only self-start when executed directly, so importing this module in a test
-// does not boot a second server.
-if (process.argv[1] && import.meta.url === `file://${path.resolve(process.argv[1])}`) {
+// does not boot a second server. pathToFileURL, not `file://${...}`: the hand-built
+// form never matches on Windows or in a path with a space.
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch((err) => {
     log.error('fatal startup error', { err });
     process.exit(1);

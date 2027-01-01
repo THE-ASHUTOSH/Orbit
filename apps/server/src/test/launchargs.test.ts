@@ -6,11 +6,21 @@
  * are grouped in different places, and the symptom (a feature that was supposed
  * to be off quietly coming back) never points at the command line.
  */
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { BrowserManager } from '../browser/BrowserManager.js';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+// Before config.ts is imported: the extension test below writes into this.
+const dataDir = mkdtempSync(path.join(tmpdir(), 'orbit-args-'));
+process.env.EXTENSIONS_DIR = dataDir;
+after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+const { BrowserManager } = await import('../browser/BrowserManager.js');
+const { listExtensions } = await import('../browser/extensions.js');
+const { config } = await import('../config.js');
 
 const args = () => new BrowserManager().launchArgsForTest();
 
@@ -36,6 +46,38 @@ test('launch args: CDP is bound to loopback and the profile is the configured on
   const a = args();
   assert.ok(a.includes('--remote-debugging-address=127.0.0.1'), 'CDP must never listen off-box');
   assert.ok(a.some((x) => x.startsWith('--user-data-dir=')));
+  assert.ok(
+    a.includes(`--host-resolver-rules=MAP *:${config.cdpPort} ^NOTFOUND`),
+    'loopback includes the pages in this browser: they must not reach the debugging port either',
+  );
+});
+
+test('launch args: the sound extension shares one --load-extension with the installed ones', () => {
+  const dir = path.join(config.extensionsDir, 'launchargs-probe');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ name: 'Probe', version: '1', manifest_version: 3 }));
+  const set = (on: boolean) => ((config as { audioEnabled: boolean }).audioEnabled = on);
+  try {
+    const value = (name: string) =>
+      args()
+        .filter((a) => a.startsWith(`${name}=`))
+        .map((a) => a.slice(name.length + 1));
+    set(true);
+    const loaded = value('--load-extension');
+    assert.equal(loaded.length, 1);
+    assert.match(loaded[0]!, /audio-extension,.*launchargs-probe/);
+    assert.deepEqual(value('--disable-extensions-except'), loaded);
+    assert.match(value('--allowlisted-extension-id')[0]!, /^[a-p]{32}$/, 'without it Chromium refuses to capture');
+    assert.ok(!listExtensions().some((e) => /audio/i.test(e.loadPath)), "Orbit's own part is not an installed extension");
+    // Muting silences what the capture hears, not only the speakers.
+    assert.ok(!args().includes('--mute-audio'));
+    set(false);
+    assert.ok(!value('--load-extension')[0]!.includes('audio-extension'));
+    assert.deepEqual(value('--allowlisted-extension-id'), []);
+  } finally {
+    set(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /**
@@ -47,7 +89,6 @@ test('launch args: CDP is bound to loopback and the profile is the configured on
  * identical 56 KB/frame, and got *softer*. See docs/performance.md#sharpness.
  */
 test('launch args: the device scale factor reaches Chromium, fractions included', async () => {
-  const { config } = await import('../config.js');
   const set = (n: number) => ((config as { deviceScaleFactor: number }).deviceScaleFactor = n);
   const original = config.deviceScaleFactor;
   try {
@@ -99,4 +140,10 @@ test('virtual screen: sized from MAX_VIEWPORT x the same clamped scale', () => {
   assert.equal(geometry('abc'), '2560x1440', 'a typo is 1x, never a 3x guess or a zero-sized screen');
   assert.equal(geometry('0.5'), '2560x1440');
   assert.equal(geometry(''), '2560x1440');
+});
+
+test('docker entrypoint: LF line endings, or the container cannot start', () => {
+  // A Windows checkout used to turn the first line into "#!/bin/sh\\r". .gitattributes prevents it.
+  const script = readFileSync(new URL('../../../../docker-entrypoint.sh', import.meta.url), 'utf8');
+  assert.ok(!script.includes('\r'), 'docker-entrypoint.sh has Windows line endings');
 });

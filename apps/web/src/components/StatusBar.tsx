@@ -1,114 +1,93 @@
 import type { ServerMetrics, TabInfo, UserInfo } from '@orbit/protocol';
 import type { ConnectionStatus, LatencySample } from '../lib/socket';
+import { Avatar, Mark, tabName } from './ui';
 
 interface Props {
   users: UserInfo[];
   tabs: TabInfo[];
+  activeTabId: string | null;
+  side: boolean;
   browserStatus: string;
   selfUserId: string;
   status: ConnectionStatus;
   latency: LatencySample;
   metrics: ServerMetrics | null;
   showMetrics: boolean;
+  onSelectTab: (tabId: string) => void;
 }
 
-const hostOf = (url: string) => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return '';
-  }
-};
-
+/** Who is here and what they are on. Clicking someone goes to their tab. */
 export function StatusBar({
   users,
   tabs,
+  activeTabId,
+  side,
   browserStatus,
   selfUserId,
   status,
   latency,
   metrics,
   showMetrics,
+  onSelectTab,
 }: Props) {
+  const trouble =
+    status !== 'open' ? 'Reconnecting…' : browserStatus !== 'running' ? `Browser ${browserStatus}…` : null;
   return (
-    <div className="flex items-center gap-3 border-t border-line bg-panel px-3 py-1.5 text-[11px] text-ink-2">
-      {/* This is the only chrome bar, so the old top header's contents live here:
-          the wordmark, connection state, who is where, metrics and the actions.
-          No separate identity chip - the user list already marks you in your own
-          colour, which is one less thing competing for width. */}
-      <span className="flex shrink-0 items-center gap-1.5 font-semibold text-ink" title="Orbit">
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-          <ellipse cx="6" cy="6" rx="5" ry="2.6" fill="none" stroke="#38bdf8" strokeWidth="1.1" transform="rotate(-30 6 6)" />
-          {/* currentColor so the mark stays visible in both themes. */}
-          <circle cx="6" cy="6" r="1.7" fill="currentColor" />
-        </svg>
-        Orbit
-      </span>
-      <span className="h-3 w-px shrink-0 bg-elev" aria-hidden="true" />
-
-      <span className="flex shrink-0 items-center gap-1.5" title={`connection: ${status}`}>
-        <span className={`size-2 rounded-full ${status === 'open' ? 'bg-emerald-500' : 'bg-orange-500 animate-pulse'}`} />
-        {status === 'open' ? 'connected' : status}
-      </span>
-
-      {browserStatus !== 'running' && (
-        <span className="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 text-[11px] text-amber-300">{browserStatus}</span>
+    <footer className="crew">
+      {!side && <Mark />}
+      {trouble && (
+        <span role="status" className="flex shrink-0 items-center gap-2 px-2 font-semibold text-(--warn)">
+          <span className="size-2 animate-pulse rounded-full bg-current" />
+          <span className="crew-text">{trouble}</span>
+        </span>
       )}
-
-      <div className="flex flex-wrap items-center gap-2">
+      <ul aria-label="People here">
         {users.map((u) => {
-          const tab = tabs.find((t) => t.tabId === u.currentTabId);
-          const where = tab ? tab.label || tab.title || hostOf(tab.url) || 'new tab' : null;
+          const self = u.userId === selfUserId;
+          const tab = tabs.find((t) => t.viewers.includes(u.userId));
+          const here = tab?.tabId === activeTabId;
           return (
-            <span
-              key={u.userId}
-              className="flex items-center gap-1.5"
-              style={{ opacity: u.state === 'idle' ? 0.55 : 1 }}
-              title={`${u.username} · ${u.role} · ${u.state}${where ? ` · on ${where}` : ''}`}
-            >
-              {/* One dot per person, in their colour. State is shown by the ring
-                  and opacity rather than a second dot. */}
-              <span
-                className={`size-2.5 shrink-0 rounded-full ring-1 ${
-                  u.state === 'reconnecting' ? 'animate-pulse ring-orange-400' : 'ring-black/60'
-                }`}
-                style={{ background: u.color }}
-              />
-              <span className={u.userId === selfUserId ? 'font-medium text-ink' : ''}>
-                {u.displayName}
-                {u.userId === selfUserId ? ' (you)' : ''}
-              </span>
-              {u.userId === selfUserId && (
-                <span className="rounded bg-elev px-1 text-[10px] uppercase tracking-wide text-ink-2">
-                  {u.role}
+            <li key={u.userId} style={{ opacity: u.state === 'online' ? 1 : 0.6 }}>
+              <button
+                className="crew-person"
+                disabled={self || !tab || here}
+                onClick={() => tab && onSelectTab(tab.tabId)}
+                aria-label={self || !tab || here ? undefined : `Go to ${u.displayName}'s tab`}
+                title={`${u.displayName}, ${u.role}, ${u.state}${tab ? `, on ${tabName(tab, selfUserId)}` : ''}`}
+              >
+                <Avatar name={u.displayName} color={u.color} />
+                <span className="crew-text min-w-0 truncate">
+                  <b className="font-semibold">{u.displayName}</b>{' '}
+                  <span className="text-ink-2">
+                    {self ? '(you)' : !tab ? 'not on a tab' : here ? 'with you' : `on ${tabName(tab, selfUserId)}`}
+                  </span>
                 </span>
-              )}
-              {where && <span className="max-w-[10rem] truncate text-ink-3">on {where}</span>}
-            </span>
+              </button>
+            </li>
           );
         })}
-      </div>
+      </ul>
 
-      {/* Status only: the actions moved into the ⋮ menu, which is why this bar
-          no longer competes for width. */}
       {showMetrics && (
-        <span className="ml-auto flex shrink-0 items-center gap-3 font-mono">
-          <span title="WebSocket round trip">rtt {latency.rttMs}ms</span>
-          <span title="Client send -> server received the input event">in {latency.inputMs}ms</span>
-          <span title="Server received -> dispatched into Chromium (arbiter queue)">q {latency.queueMs}ms</span>
-          <span title="Client send -> first frame captured after dispatch was painted" className="text-ink">
-            total {latency.totalMs}ms
+        <span
+          className={`crew-text flex shrink-0 gap-x-3 px-2 text-xs tabular-nums text-ink-2 ${side ? 'flex-wrap' : 'ml-auto'}`}
+        >
+          <span title="From your click to the picture that shows it" className="text-ink">
+            total {latency.totalMs} ms
           </span>
+          <span title="To the server and back">network {latency.rttMs} ms</span>
+          <span title="From you sending to the server receiving">in {latency.inputMs} ms</span>
+          <span title="Waiting on the server">queue {latency.queueMs} ms</span>
           {metrics && (
             <>
-              <span title="Frames per second across all streams">{metrics.framesPerSecond}fps</span>
-              <span title="Stream throughput">{(metrics.bytesPerSecond / 125_000).toFixed(1)}Mbps</span>
-              <span title="Container CPU">cpu {metrics.cpuPercent}%</span>
-              <span title="Container memory">mem {(metrics.rssBytes / 1e9).toFixed(2)}GB</span>
+              <span title="Pictures per second, all tabs together">{metrics.framesPerSecond} fps</span>
+              <span title="Sent to everyone together">{(metrics.bytesPerSecond / 125_000).toFixed(1)} Mbps</span>
+              <span>processor {metrics.cpuPercent}%</span>
+              <span>memory {(metrics.rssBytes / 1e9).toFixed(2)} GB</span>
             </>
           )}
         </span>
       )}
-    </div>
+    </footer>
   );
 }

@@ -109,6 +109,7 @@ that matter most:
 | `MAX_TABS` / `MAX_USERS` | 20 / 50 | resource ceilings |
 | `DEFAULT_TAB_PERMISSION` | `control` | `view` makes control opt-in per tab |
 | `TAB_OWNERSHIP` | `true` | a tab belongs to whoever opened it; others watch until granted control. `false` restores the shared free-for-all |
+| `AUDIO_ENABLED` | `true` | sound from tabs; `false` also stops Orbit's sound extension from loading |
 | `CHROMIUM_HEADLESS` | `false` | headed (normal browser) vs cheaper headless |
 | `MDNS_ENABLED` | `true` (env) / `false` (compose) | `.local` name; needs host networking |
 | `SECURE_COOKIES` / `TRUST_PROXY` | `false` | set both behind an HTTPS proxy |
@@ -170,9 +171,9 @@ docker compose restart app            # full restart
 docker stats orbit    # live CPU/memory
 ```
 
-Admins also get, in the UI: browser status and metrics, per-tab detail, user
-management, "restart browser" (keeps the profile), cookie domains, and the audit
-log. `POST /api/admin/browser/restart` does the same thing headlessly.
+Admins also get a dashboard at `/admin`: who is here and what they opened when,
+live numbers, people, tabs, activity, signed-in devices, extensions, website
+logins, and "Restart" for the browser (keeps the profile). `POST /api/admin/browser/restart` does the same thing headlessly.
 
 ## Internet mode
 

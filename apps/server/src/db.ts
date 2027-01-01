@@ -46,6 +46,7 @@ export interface TabRow {
   created_at: number;
   closed_at: number | null;
   created_by: string | null;
+  private: number;
 }
 
 let db!: DatabaseSync;
@@ -95,7 +96,8 @@ CREATE TABLE IF NOT EXISTS tabs (
   title      TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   closed_at  INTEGER,
-  created_by TEXT
+  created_by TEXT,
+  private    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS tabs_open ON tabs(closed_at);
 
@@ -147,6 +149,10 @@ export function openDatabase(): void {
   mkdirSync(path.dirname(config.dbPath), { recursive: true });
   db = new DatabaseSync(config.dbPath);
   db.exec(SCHEMA);
+  migrate();
+  // Whoever was online when the last run ended is not online now, and nothing
+  // wrote that down. The timeline reads this as "everyone left".
+  audit('server.start');
 
   // Bootstrap admin on an empty database only, so the env password cannot
   // silently reset a real deployment's credentials on restart.
@@ -158,6 +164,15 @@ export function openDatabase(): void {
   const purged = db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now()).changes;
   if (purged) log.info('purged expired sessions', { count: purged });
   log.info('database ready', { path: config.dbPath, users: n || 1 });
+}
+
+/** What CREATE TABLE IF NOT EXISTS cannot do to a database from an older version. */
+function migrate(): void {
+  const columns = db.prepare('PRAGMA table_info(tabs)').all() as unknown as { name: string }[];
+  if (!columns.some((c) => c.name === 'private'))
+    db.exec('ALTER TABLE tabs ADD COLUMN private INTEGER NOT NULL DEFAULT 0');
+  privateTabs.clear();
+  for (const t of listOpenTabs()) if (t.private && t.created_by) privateTabs.set(t.id, t.created_by);
 }
 
 export function closeDatabase(): void {
@@ -233,6 +248,15 @@ export function setUserPassword(userId: string, password: string): void {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId); // force re-login everywhere
 }
 
+export const setUserDisabled = (userId: string, disabled: boolean) =>
+  void db.prepare('UPDATE users SET disabled = ? WHERE id = ?').run(disabled ? 1 : 0, userId);
+
+/** Is this the only account left that can run the place? A paused admin cannot. */
+export function isLastAdmin(userId: string): boolean {
+  const admins = db.prepare("SELECT id FROM users WHERE role = 'admin' AND disabled = 0").all() as unknown as { id: string }[];
+  return admins.length === 1 && admins[0]!.id === userId;
+}
+
 export const setUserRole = (userId: string, role: Role) =>
   void db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, userId);
 
@@ -281,6 +305,12 @@ export const deleteSession = (sessionId: string) =>
 export const deleteUserSessions = (userId: string) =>
   void db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
 
+/** Live sessions, newest first: one person's, or everybody's. */
+export const listSessions = (userId?: string) =>
+  db
+    .prepare('SELECT * FROM sessions WHERE expires_at > ? AND user_id = COALESCE(?, user_id) ORDER BY created_at DESC')
+    .all(Date.now(), userId ?? null) as unknown as SessionRow[];
+
 /** Sliding expiry so an active user is not logged out mid-session. */
 export const extendSession = (sessionId: string) =>
   void db
@@ -312,11 +342,13 @@ export function insertTab(row: {
   url: string;
   title: string;
   createdBy: string | null;
+  private?: boolean;
 }): void {
+  if (row.private && row.createdBy) reservePrivateTab(row.id, row.createdBy);
   db.prepare(
-    `INSERT INTO tabs (id, browser_id, target_id, label, url, title, created_at, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(row.id, row.browserId, row.targetId, row.label, row.url, row.title, Date.now(), row.createdBy);
+    `INSERT INTO tabs (id, browser_id, target_id, label, url, title, created_at, created_by, private)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(row.id, row.browserId, row.targetId, row.label, row.url, row.title, Date.now(), row.createdBy, row.private ? 1 : 0);
 }
 
 export const updateTabMeta = (tabId: string, url: string, title: string) =>
@@ -358,6 +390,27 @@ export function tabOwner(tabId: string): string | null {
   const row = db.prepare('SELECT created_by FROM tabs WHERE id = ?').get(tabId) as { created_by: string | null } | undefined;
   if (row?.created_by) ownerCache.set(tabId, row.created_by);
   return row?.created_by ?? null;
+}
+
+/**
+ * Private tabs and who owns them, in memory because it is asked for every
+ * message about a tab - and because a new tab is announced before its row is
+ * written, which is exactly when getting this wrong would show it to everyone.
+ */
+const privateTabs = new Map<string, string>();
+
+export const isPrivateTab = (tabId: string) => privateTabs.has(tabId);
+export const privateTabOwner = (tabId: string) => privateTabs.get(tabId) ?? null;
+/** Make a tab private before it exists. */
+export const reservePrivateTab = (tabId: string, ownerId: string) => void privateTabs.set(tabId, ownerId);
+
+export function setTabPrivate(tabId: string, ownerId: string, on: boolean): void {
+  if (on) {
+    privateTabs.set(tabId, ownerId);
+    // Whoever was let in before starts again from "ask the owner".
+    db.prepare('DELETE FROM tab_users WHERE tab_id = ?').run(tabId);
+  } else privateTabs.delete(tabId);
+  db.prepare('UPDATE tabs SET private = ? WHERE id = ?').run(on ? 1 : 0, tabId);
 }
 
 /**
@@ -493,11 +546,14 @@ export const searchBookmarks = (query: string, limit = 5) => {
 
 export const clearHistory = () => void db.prepare('DELETE FROM history').run();
 
-/** Most recently closed tab, for "reopen closed tab". */
-export const lastClosedTab = () =>
-  db.prepare('SELECT * FROM tabs WHERE closed_at IS NOT NULL AND url != \'\' ORDER BY closed_at DESC LIMIT 1').get() as
-    | TabRow
-    | undefined;
+/** Most recently closed tab, for "reopen closed tab". A private one is only its owner's to reopen. */
+export const lastClosedTab = (userId: string) =>
+  db
+    .prepare(
+      `SELECT * FROM tabs WHERE closed_at IS NOT NULL AND url != '' AND (private = 0 OR created_by = ?)
+       ORDER BY closed_at DESC LIMIT 1`,
+    )
+    .get(userId) as TabRow | undefined;
 
 // --- audit -----------------------------------------------------------------
 
@@ -514,25 +570,91 @@ export function audit(action: string, ctx: { userId?: string | null; tabId?: str
       ctx.userId ?? null,
       ctx.tabId ?? null,
       action,
-      ctx.detail === undefined ? null : JSON.stringify(ctx.detail).slice(0, 2000),
+      // Shortened before it is JSON, not after: half a JSON text cannot be read back.
+      ctx.detail === undefined
+        ? null
+        : JSON.stringify(ctx.detail, (_key, v: unknown) => (typeof v === 'string' ? v.slice(0, 500) : v)),
     );
   } catch (err) {
     log.warn('audit write failed', { action, err: err as Error });
   }
 }
 
-export const recentAudit = (limit = 100) =>
-  db.prepare('SELECT * FROM audit_events ORDER BY at DESC LIMIT ?').all(Math.min(limit, 500)) as unknown as {
-    id: string;
-    at: number;
-    user_id: string | null;
-    tab_id: string | null;
-    action: string;
-    detail: string | null;
-  }[];
+/** Has this account ever signed in from this address? */
+export const hasSignedInFrom = (userId: string, ip: string): boolean =>
+  !!db
+    .prepare("SELECT 1 FROM audit_events WHERE action = 'auth.login' AND user_id = ? AND detail = ? LIMIT 1")
+    .get(userId, JSON.stringify({ ip }));
+
+export interface AuditRow {
+  id: string;
+  at: number;
+  user_id: string | null;
+  tab_id: string | null;
+  action: string;
+  detail: string | null;
+}
+
+/** The activity log's filters: which actions each one means. */
+export const AUDIT_KINDS = {
+  signins: ['auth.%'],
+  tabs: ['tab.%', 'devtools.%'],
+  admin: ['admin.%'],
+} as const;
+export type AuditKind = keyof typeof AUDIT_KINDS;
+
+/**
+ * Newest first, without the two things that would bury the rest: opening and
+ * closing a window, which every refresh does and the timeline already shows, and
+ * the addresses people type, which are theirs and not something to browse.
+ */
+export function recentAudit(limit = 100, kind?: AuditKind): AuditRow[] {
+  const patterns = kind ? AUDIT_KINDS[kind] : ['%'];
+  return db
+    .prepare(
+      `SELECT * FROM audit_events
+       WHERE (${patterns.map(() => 'action LIKE ?').join(' OR ')})
+         AND action NOT IN ('user.connect', 'user.disconnect', 'server.start', 'tab.navigate')
+       ORDER BY at DESC, id DESC LIMIT ?`,
+    )
+    .all(...patterns, Math.min(Math.max(1, limit), 500)) as unknown as AuditRow[];
+}
+
+/**
+ * What the timeline is drawn from, oldest first. Starts at the last server start
+ * before `since` rather than at `since` itself: someone who arrived earlier is
+ * only known to be here from their connect event.
+ *
+ * ponytail: looks back a week at most, or a server that never restarts would read
+ * its whole life each time. A window left open for longer has no bar until it
+ * reconnects; keep the arrival time in memory if that ever matters.
+ */
+export function presenceEvents(since: number): Pick<AuditRow, 'at' | 'action' | 'user_id'>[] {
+  const start = db.prepare("SELECT MAX(at) AS at FROM audit_events WHERE action = 'server.start' AND at <= ?").get(since) as {
+    at: number | null;
+  };
+  return db
+    .prepare(
+      `SELECT at, action, user_id FROM audit_events
+       WHERE at >= ? AND action IN ('server.start', 'user.connect', 'user.disconnect', 'tab.create') ORDER BY at, id`,
+    )
+    .all(Math.max(start.at ?? since, since - 7 * 24 * 3_600_000)) as unknown as Pick<AuditRow, 'at' | 'action' | 'user_id'>[];
+}
+
+/** Wrong passwords since `since`, one row per name and address. */
+export const failedSignIns = (since: number) =>
+  db
+    .prepare(
+      `SELECT json_extract(detail, '$.username') AS username, json_extract(detail, '$.ip') AS ip,
+              COUNT(*) AS count, MAX(at) AS lastAt
+       FROM audit_events WHERE action = 'auth.login.failed' AND at >= ?
+       GROUP BY username, ip ORDER BY lastAt DESC LIMIT 20`,
+    )
+    .all(since) as unknown as { username: string; ip: string | null; count: number; lastAt: number }[];
 
 /** Test hook: run against an in-memory database. */
 export function openInMemoryForTests(): void {
   db = new DatabaseSync(':memory:');
   db.exec(SCHEMA);
+  migrate();
 }

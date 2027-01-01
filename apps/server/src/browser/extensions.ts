@@ -120,6 +120,9 @@ export function ensureExtensionsDir(): void {
   mkdirSync(config.extensionsDir, { recursive: true });
 }
 
+/** What the running Chromium was started with, as id@version. */
+export const extensionsAtLaunch = new Set<string>();
+
 export function listExtensions(): InstalledExtension[] {
   if (!config.extensionsEnabled) return [];
   let dirs: string[] = [];
@@ -176,15 +179,37 @@ export function listExtensions(): InstalledExtension[] {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Chromium launch flags. Empty when there is nothing installed. */
+/**
+ * Orbit's own extension, which records tab sound (see AudioManager.ts). It ships
+ * with the server rather than living in EXTENSIONS_DIR, so it is never listed,
+ * and it carries a fixed key, so its id is the same on every machine.
+ */
+const audioExtensionDir = path.resolve(import.meta.dirname, '../../audio-extension');
+let audioId = '';
+export function audioExtensionId(): string {
+  return (audioId ||= extensionId(
+    audioExtensionDir,
+    (JSON.parse(readFileSync(path.join(audioExtensionDir, 'manifest.json'), 'utf8')) as { key: string }).key,
+  ));
+}
+
+/** Chromium launch flags. Empty when there is nothing to load. */
 export function extensionArgs(): string[] {
   const installed = listExtensions();
-  if (installed.length === 0) return [];
-  const paths = installed.map((e) => e.loadPath).join(',');
-  log.info('loading extensions', { count: installed.length, names: installed.map((e) => e.name) });
+  extensionsAtLaunch.clear();
+  for (const e of installed) extensionsAtLaunch.add(`${e.id}@${e.version}`);
+  if (installed.length) log.info('loading extensions', { count: installed.length, names: installed.map((e) => e.name) });
+  const paths = [...(config.audioEnabled ? [audioExtensionDir] : []), ...installed.map((e) => e.loadPath)].join(',');
+  if (!paths) return [];
   // --disable-extensions-except pins the set to exactly what is installed here,
   // so nothing left in the profile from an earlier run loads unnoticed.
-  return [`--disable-extensions-except=${paths}`, `--load-extension=${paths}`];
+  return [
+    `--disable-extensions-except=${paths}`,
+    `--load-extension=${paths}`,
+    // Recording a tab normally takes a click on the extension's button, and there
+    // is nobody here to click it.
+    ...(config.audioEnabled ? [`--allowlisted-extension-id=${audioExtensionId()}`] : []),
+  ];
 }
 
 /**

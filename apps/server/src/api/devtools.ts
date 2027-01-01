@@ -10,8 +10,8 @@
  *     run arbitrary JavaScript and read that page's cookies, which is a large
  *     escalation.
  *   - PAGE-scoped, never the browser endpoint. Attaching to
- *     /devtools/page/<targetId> means no Target.*, no Browser.close, no
- *     Storage.getCookies across every origin - only the one page.
+ *     /devtools/page/<targetId> keeps it to one page, and mayAsk() below
+ *     refuses the commands that would still reach the others.
  *   - Audited. Every open is written to audit_events with who and which tab.
  *
  * Chromium's DevTools port still never leaves loopback: this server is the only
@@ -24,14 +24,39 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import { config } from '../config.js';
 import { log } from '../log.js';
-import { audit } from '../db.js';
+import { audit, getSession } from '../db.js';
 import { sessionFromRequest } from '../auth/session.js';
+import { canViewTab } from '../auth/permissions.js';
 import { isOriginAllowed } from './origin.js';
 import type { Runtime } from '../runtime.js';
 
 /** Frontend assets are only ever fetched from Chromium's own loopback server. */
 const FRONTEND_PREFIX = '/devtools/';
 export const DEVTOOLS_WS_PREFIX = '/devtools-ws/';
+
+/** Open DevTools sessions, so they can end when the right to have one does. */
+const attached = new Set<{ tabId: string; sessionId: string; close: () => void }>();
+
+/** After anything that takes access away: a tab turned private, a demotion, a sign-out. */
+export function closeDevtoolsShutOut(): void {
+  for (const s of attached) {
+    const user = getSession(s.sessionId)?.user;
+    if (user?.role !== 'admin' || !canViewTab(user, s.tabId)) s.close();
+  }
+}
+
+/**
+ * Even a page's own channel answers Target.*, which lists every tab and can attach
+ * to any of them. DevTools itself needs only its own frames and workers. Going to
+ * one of Chromium's pages would show everybody's history.
+ */
+export function mayAsk(m: { method?: unknown; params?: { targetId?: unknown; url?: unknown } }): boolean {
+  const method = String(m.method);
+  if (method === 'Target.getTargetInfo') return m.params?.targetId === undefined;
+  if (method.startsWith('Target.')) return method === 'Target.setAutoAttach' || method === 'Target.detachFromTarget';
+  if (method === 'Page.navigate') return /^(https?:|about:blank$)/i.test(String(m.params?.url));
+  return true;
+}
 
 export function mountDevtools(
   app: Express,
@@ -48,7 +73,8 @@ export function mountDevtools(
     if (!config.devtoolsEnabled) return res.status(404).json({ error: 'disabled' });
     const tabId = req.params.tabId ?? '';
     const tab = rt.tabs.get(tabId);
-    if (!tab) return res.status(404).json({ error: 'tab_not_found' });
+    // An admin runs the browser; that does not make a private tab theirs to read.
+    if (!tab || !canViewTab(req.user!, tabId)) return res.status(404).json({ error: 'tab_not_found' });
 
     audit('devtools.open', { userId: req.user!.id, tabId, detail: { targetId: tab.targetId } });
     log.warn('devtools session opened', { userId: req.user!.id, tabId, targetId: tab.targetId });
@@ -72,7 +98,10 @@ export function mountDevtools(
     const base = rt.browser.cdpHttpBase;
     if (!base) return res.status(503).json({ error: 'browser_unavailable' });
 
-    const target = `${base}${req.path}${req.url.slice(req.path.length)}`;
+    // Resolved first: "/devtools/../json/list" is every tab's title and address.
+    const target = new URL(base + req.url);
+    if (!target.pathname.startsWith(FRONTEND_PREFIX) || /%2f|%5c/i.test(target.pathname))
+      return res.status(404).json({ error: 'not_found' });
     void fetch(target, { signal: AbortSignal.timeout(10_000) })
       .then(async (upstream) => {
         res.status(upstream.status);
@@ -122,7 +151,7 @@ export function handleDevtoolsUpgrade(rt: Runtime, req: IncomingMessage, socket:
   // Only ids that belong to a tab this server is tracking, so the parameter
   // cannot be used to reach some other target.
   const tab = rt.tabs.list().find((t) => t.targetId === targetId);
-  if (!tab) return deny(403, 'unknown target');
+  if (!tab || !canViewTab(session.user, tab.tabId)) return deny(403, 'unknown target');
 
   const base = rt.browser.cdpHttpBase;
   if (!base) return deny(403, 'browser unavailable');
@@ -147,20 +176,35 @@ export function handleDevtoolsUpgrade(rt: Runtime, req: IncomingMessage, socket:
       }
     };
 
-    // Straight pipe in both directions. Nothing is inspected or rewritten: this
-    // is a channel, and the authorization decision was made above.
+    const entry = { tabId: tab.tabId, sessionId: session.sessionId, close };
+    attached.add(entry);
+    client.on('close', () => attached.delete(entry));
+
+    // Answers come back untouched. Commands are read first, and what is sent on is
+    // what was read, so the two cannot differ.
     //
     // The `binary` flag has to be carried across. ws delivers a Buffer for text
     // frames too, so forwarding it without the flag re-sends CDP's JSON as a
     // binary frame - which Chromium answers by dropping the connection.
-    const queued: { data: Buffer; binary: boolean }[] = [];
-    client.on('message', (data, isBinary) => {
-      const frame = { data: data as Buffer, binary: isBinary };
-      if (upstream.readyState === WebSocket.OPEN) upstream.send(frame.data, { binary: frame.binary });
-      else queued.push(frame);
+    const queued: string[] = [];
+    client.on('message', (data) => {
+      let command: { id?: number; sessionId?: string; method?: unknown };
+      try {
+        command = JSON.parse(String(data)) as typeof command;
+      } catch {
+        return close();
+      }
+      if (!mayAsk(command)) {
+        const { id, sessionId } = command;
+        client.send(JSON.stringify({ id, sessionId, error: { code: -32000, message: 'Not allowed in Orbit' } }));
+        return;
+      }
+      const text = JSON.stringify(command);
+      if (upstream.readyState === WebSocket.OPEN) upstream.send(text);
+      else queued.push(text);
     });
     upstream.on('open', () => {
-      for (const frame of queued.splice(0)) upstream.send(frame.data, { binary: frame.binary });
+      for (const text of queued.splice(0)) upstream.send(text);
     });
     upstream.on('message', (data, isBinary) => {
       if (client.readyState === WebSocket.OPEN) client.send(data as Buffer, { binary: isBinary });

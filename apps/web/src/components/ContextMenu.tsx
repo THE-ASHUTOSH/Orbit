@@ -66,8 +66,8 @@ export function ContextMenu({
 
   // Keep the menu inside the window.
   const style = {
-    left: Math.min(target.x, window.innerWidth - 210),
-    top: Math.min(target.y, window.innerHeight - 260),
+    left: Math.min(target.x, window.innerWidth - 232),
+    top: Math.min(target.y, Math.max(0, window.innerHeight - (target.link || target.image ? 400 : 300))),
   };
 
   return (
@@ -75,7 +75,7 @@ export function ContextMenu({
       ref={box}
       role="menu"
       style={style}
-      className="fixed z-50 w-52 overflow-hidden rounded-md border border-line-2 bg-panel py-1 text-xs shadow-2xl"
+      className="menu fixed! right-auto! w-56! origin-top-left!"
     >
       {target.link && (
         <>
@@ -127,10 +127,10 @@ const Row = ({
     role="menuitem"
     onClick={onClick}
     disabled={disabled}
-    className="block w-full px-3 py-1.5 text-left hover:bg-elev disabled:opacity-40 disabled:hover:bg-transparent"
+    className="menu-item py-1.5!"
   >
     {children}
   </button>
 );
 
-const Line = () => <div className="my-1 h-px bg-line" />;
+const Line = () => <div role="separator" className="mx-2 my-1.5 h-px bg-line" />;

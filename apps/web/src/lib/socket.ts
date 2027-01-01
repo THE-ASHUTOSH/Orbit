@@ -7,7 +7,14 @@
  * because re-rendering a component tree 30 times a second is exactly how you
  * lose the low-latency budget all that CDP work bought.
  */
-import { decodeFrame, type ClientMessage, type FrameHeader, type ServerMessage } from '@orbit/protocol';
+import {
+  decodeAudio,
+  decodeFrame,
+  type AudioHeader,
+  type ClientMessage,
+  type FrameHeader,
+  type ServerMessage,
+} from '@orbit/protocol';
 
 export type FrameListener = (header: FrameHeader, image: Uint8Array) => void;
 export type MessageListener = (msg: ServerMessage) => void;
@@ -33,6 +40,8 @@ const MAX_BACKOFF_MS = 8000;
 export class BrowserSocket {
   private ws: WebSocket | null = null;
   private frameListeners = new Map<string, Set<FrameListener>>();
+  /** Where sound goes. One tab is heard at a time, so one listener is enough. */
+  onSound: ((header: AudioHeader, pcm: Uint8Array) => void) | null = null;
   private messageListeners = new Set<MessageListener>();
   private statusListeners = new Set<StatusListener>();
   private sequence = 0;
@@ -151,7 +160,11 @@ export class BrowserSocket {
 
   private onFrame(buf: ArrayBuffer): void {
     const decoded = decodeFrame(buf);
-    if (!decoded) return;
+    if (!decoded) {
+      const sound = decodeAudio(buf);
+      if (sound) this.onSound?.(sound.header, sound.pcm);
+      return;
+    }
     const { header, image } = decoded;
     const pending = this.awaitingFrameAfter;
     if (pending && header.capturedAt >= pending.dispatchedAt) {

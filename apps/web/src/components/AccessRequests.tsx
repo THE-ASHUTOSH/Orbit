@@ -6,6 +6,7 @@
  * for an answer, not a notification to be collected later.
  */
 import type { TabInfo } from '@orbit/protocol';
+import { hostOf } from './ui';
 
 export interface AccessRequest {
   tabId: string;
@@ -33,34 +34,34 @@ export function AccessRequests({
   };
 
   return (
-    <div className="absolute bottom-4 right-4 z-40 w-full max-w-sm space-y-2">
+    <div className="absolute bottom-4 right-4 z-40 w-[min(24rem,calc(100%-2rem))] space-y-2">
       {requests.map((r) => (
         <div
           key={`${r.tabId}:${r.userId}`}
-          className="rounded-lg border border-line-2 bg-panel p-3 shadow-2xl"
+          className="animate-[toast_.35s_var(--ease)_backwards] rounded-(--r) border border-line bg-panel p-4 shadow-2xl"
           role="alertdialog"
           aria-label={`${r.displayName} is asking for control`}
         >
-          <p className="text-xs">
+          <p>
             <span className="font-semibold">{r.displayName}</span> is asking for control of{' '}
             <button onClick={() => onSelectTab(r.tabId)} className="underline decoration-dotted hover:text-ink">
               {nameOf(r.tabId)}
             </button>
             .
           </p>
-          <p className="mt-1 text-[10px] text-ink-3">
+          <p className="mt-1 text-sm text-ink-2">
             They can already see this tab. Control lets them type and click in it too.
           </p>
-          <div className="mt-2 flex gap-2">
+          <div className="mt-3 flex gap-2">
             <button
               onClick={() => onRespond(r, true)}
-              className="rounded bg-sky-600 px-2.5 py-1 text-[11px] text-white hover:bg-sky-500"
+              className="btn"
             >
               Give control
             </button>
             <button
               onClick={() => onRespond(r, false)}
-              className="rounded bg-elev px-2.5 py-1 text-[11px] hover:bg-elev-2"
+              className="btn btn-soft"
             >
               Keep it to myself
             </button>
@@ -70,11 +71,3 @@ export function AccessRequests({
     </div>
   );
 }
-
-const hostOf = (url: string) => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return '';
-  }
-};

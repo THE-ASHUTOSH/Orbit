@@ -9,8 +9,8 @@ docker compose logs --tail=100 app       # what went wrong, in JSON
 ```
 
 `/api/health` needs no authentication and reports `status`
-(`starting`/`running`/`restarting`/`crashed`/`stopped`), the tab count and CDP
-latency.
+(`starting`/`running`/`restarting`/`crashed`/`stopped`) and nothing else. `./orbit
+status` signs in and shows the live numbers too.
 
 ---
 
@@ -64,9 +64,10 @@ Out-of-memory is the usual culprit on a small host: `docker stats`, and raise
 
 1. **Is the page actually blank?** A brand-new tab is `about:blank`. Navigate
    somewhere.
-2. **Is the stream running?** Admin panel → the tab should list ≥1 viewer, and
-   metrics should show non-zero fps while the page changes.
-3. **Test the pipeline in isolation**: navigate a tab to `/selftest`. That page
+2. **Is the stream running?** Dashboard → Tabs should show who is watching it, and
+   Dashboard → Overview should show non-zero fps while the page changes.
+3. **Test the pipeline in isolation**: open `http://127.0.0.1:3030/selftest` *in
+   Orbit's address bar*. That page
    repaints continuously; if it animates, streaming works and the original page
    was simply static (frames are repaint-driven - an idle page costs no
    bandwidth, by design). If `/selftest` shows a clock that never advances, the
@@ -78,10 +79,11 @@ Out-of-memory is the usual culprit on a small host: `docker stats`, and raise
 
 ## Input does nothing
 
-- **`VIEW ONLY` badge in the corner**: you have `view` permission. A `viewer`
-  role can never send input; a `user` may have a view-only grant on that tab. An
-  admin can change it (admin panel, or `PUT /api/tabs/:tabId/grants/:userId`).
-- **Nothing happens and no badge**: click inside the viewport once - keyboard
+- **The toolbar says you are watching, or the address bar says "View only"**: you
+  have `view` permission. A `viewer`
+  role can never send input; a `user` may have a view-only grant on that tab. Ask
+  the owner with **Ask for control**, or an admin can use `PUT /api/tabs/:tabId/grants/:userId`.
+- **Nothing happens and neither shows**: click inside the viewport once - keyboard
   events need the surface focused.
 - **Clicks land in the wrong place**: the frame is scaled to fit; coordinates are
   mapped from the canvas rect. A browser zoom other than 100% on the *client* is
@@ -91,7 +93,7 @@ Out-of-memory is the usual culprit on a small host: `docker stats`, and raise
 
 ## Typing is laggy
 
-Open **metrics** in the status bar:
+Turn on **⋮ → Performance numbers**:
 
 | Reading | Meaning |
 |---|---|
@@ -137,6 +139,20 @@ Needs `CLIPBOARD_ENABLED=1`, **control** permission on the tab, and a browser
 that grants clipboard write access (Safari and Firefox are stricter than
 Chromium, and some browsers require a user gesture). Paste into the viewport
 always works: it is sent as text and inserted server-side.
+
+## No sound
+
+- **No speaker button:** the server has no sound. Either `AUDIO_ENABLED=false`, or
+  Orbit runs outside Docker with Google Chrome, which refuses the extension that
+  records tabs - the log says `sound is off`. Point `CHROMIUM_PATH` at Chromium.
+- **The button disappeared while Orbit was running:** the sound extension crashed.
+  An admin can restart the browser from the dashboard (**Browser**) to get it back.
+- **Silent only on an iPhone:** check the ring/silent switch on its side.
+- **Sound breaks up on a slow connection:** lower `STREAM_QUALITY` or `MAX_FPS`, so
+  the picture leaves room for it.
+- **Speaker is on but silent:** open `http://127.0.0.1:3030/selftest?tone=440` *in
+  Orbit's address bar* (with your `APP_PORT` when running outside Docker). If you hear
+  a note, Orbit is fine and the page is silent or muted.
 
 ## A page shows a dialog and freezes
 

@@ -8,13 +8,12 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, rmSync, statfsSync } from 'node:fs';
-import path from 'node:path';
+import { mkdirSync, statfsSync } from 'node:fs';
 import { config } from '../config.js';
 import { log } from '../log.js';
 import { id } from '../ids.js';
 import { recordBrowserStart, recordBrowserStatus } from '../db.js';
-import { CdpConnection, discoverEndpoint, readActivePortEndpoint } from './cdp.js';
+import { CdpConnection, discoverEndpoint, freePort } from './cdp.js';
 import { clearStaleProfileLocks } from './profile.js';
 import { ensureExtensionsDir, extensionArgs } from './extensions.js';
 import { stashSessionCookies } from './sessionCookies.js';
@@ -120,15 +119,20 @@ export class BrowserManager extends EventEmitter {
 
   /** Exposed for tests: the exact argv Chromium would be launched with. */
   launchArgsForTest(): string[] {
-    return this.chromiumArgs();
+    return this.chromiumArgs(config.cdpPort);
   }
 
-  private chromiumArgs(): string[] {
+  private chromiumArgs(cdpPort: number): string[] {
     const args = [
-      `--remote-debugging-port=${config.cdpPort}`,
+      `--remote-debugging-port=${cdpPort}`,
       // Bind CDP to loopback only: it is reachable from this process and
       // nothing else, even inside the container. See docs/security.md.
       '--remote-debugging-address=127.0.0.1',
+      // Loopback also means this browser's own pages, and the port answers plain
+      // GETs: opening /json/close/<id> closed anybody's tab. A resolver rule
+      // covers every spelling of the address, redirects and page scripts alike,
+      // which filtering the URLs people type would not.
+      `--host-resolver-rules=MAP *:${cdpPort} ^NOTFOUND`,
       `--user-data-dir=${config.profileDir}`,
       `--window-size=${config.viewport.maxWidth},${config.viewport.maxHeight}`,
       `--lang=${config.locale}`,
@@ -213,12 +217,13 @@ export class BrowserManager extends EventEmitter {
     mkdirSync(config.uploadDir, { recursive: true });
     ensureExtensionsDir();
     this.clearProfileLocks();
-    // A stale port file would point this process at a Chromium that is already
-    // gone (or worse, someone else's).
-    rmSync(path.join(config.profileDir, 'DevToolsActivePort'), { force: true });
     this.setStatus(this.restartCount === 0 ? 'starting' : 'restarting');
 
-    const args = this.chromiumArgs();
+    // Port 0 means "any free one", which is what makes concurrent instances safe.
+    // Chosen here rather than by Chromium because the resolver rule in the args
+    // has to name it.
+    const cdpPort = config.cdpPort || (await freePort());
+    const args = this.chromiumArgs(cdpPort);
     log.info('launching chromium', {
       browserId: this.browserId,
       bin: config.chromiumPath,
@@ -244,11 +249,7 @@ export class BrowserManager extends EventEmitter {
       this.setStatus('crashed', `cannot launch ${config.chromiumPath}`);
     });
 
-    // Port 0 means "let the OS pick": Chromium then reports the real port in
-    // DevToolsActivePort. A fixed port is the default because it is easier to
-    // reason about, but 0 is what makes concurrent instances safe.
-    const endpoint =
-      config.cdpPort === 0 ? await readActivePortEndpoint(config.profileDir) : await discoverEndpoint(config.cdpPort);
+    const endpoint = await discoverEndpoint(cdpPort);
     try {
       const parsed = new URL(endpoint);
       this.httpBase = `http://${parsed.host}`;

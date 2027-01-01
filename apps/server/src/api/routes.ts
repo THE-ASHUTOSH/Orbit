@@ -16,14 +16,17 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
-import { Role, TabPermission } from '@orbit/protocol';
+import { Role, TabPermission, colorForIndex } from '@orbit/protocol';
 import { config } from '../config.js';
 import { log } from '../log.js';
 import { id } from '../ids.js';
+import { onlineSpans } from '../activity.js';
 import {
+  AUDIT_KINDS,
   audit,
   authenticate,
   createSession,
@@ -31,10 +34,17 @@ import {
   deleteSession,
   deleteUser,
   deleteUserSessions,
+  failedSignIns,
+  hasSignedInFrom,
+  getUser,
   getUserByName,
   grantTab,
+  isLastAdmin,
+  isPrivateTab,
+  listSessions,
   listTabGrants,
   listUsers,
+  presenceEvents,
   recentAudit,
   addBookmark,
   listBookmarks,
@@ -44,15 +54,20 @@ import {
   searchBookmarks,
   clearHistory,
   revokeTab,
+  setUserDisabled,
   setUserPassword,
   setUserRole,
   touchUser,
+  userColorIndex,
+  type AuditKind,
+  type SessionRow,
   type UserRow,
 } from '../db.js';
+import { verifyPassword } from '../auth/password.js';
 import { COOKIE_NAME, serializeCookie, sessionFromRequest } from '../auth/session.js';
-import { roleCan } from '../auth/permissions.js';
+import { canViewTab, roleCan } from '../auth/permissions.js';
 import { isOriginAllowed } from './origin.js';
-import { listExtensions, removeExtension, downloadFromWebStore, parseStoreId } from '../browser/extensions.js';
+import { extensionsAtLaunch, listExtensions, removeExtension, downloadFromWebStore, parseStoreId } from '../browser/extensions.js';
 import { normalizeUrl } from '../browser/TabManager.js';
 import { mountDevtools } from './devtools.js';
 import type { Runtime } from '../runtime.js';
@@ -70,7 +85,7 @@ declare global {
 }
 
 /**
- * FAILED login attempts per IP: slow down credential stuffing on an exposed port.
+ * FAILED login attempts per address and per account: slow down credential stuffing on an exposed port.
  *
  * Failures only, deliberately. Counting successes throttles the normal case -
  * everyone in one room shares the router's address, so a handful of people
@@ -79,19 +94,36 @@ declare global {
  */
 const failedLogins = new Map<string, { count: number; resetAt: number }>();
 const LOGIN_WINDOW_MS = 60_000;
+/** Longer for one account: guesses spread over many addresses are slow ones. */
+const ACCOUNT_WINDOW_MS = 15 * 60_000;
 const LOGIN_MAX = 10;
 
-function loginRateLimited(ip: string): boolean {
-  const entry = failedLogins.get(ip);
-  if (!entry || entry.resetAt < Date.now()) return false;
-  return entry.count >= LOGIN_MAX;
+function tooManyFailures(key: string): boolean {
+  const entry = failedLogins.get(key);
+  return !!entry && entry.resetAt >= Date.now() && entry.count >= LOGIN_MAX;
 }
 
-function recordFailedLogin(ip: string): void {
+function countFailure(key: string, windowMs: number): void {
   const now = Date.now();
-  const entry = failedLogins.get(ip);
-  if (!entry || entry.resetAt < now) failedLogins.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
-  else entry.count++;
+  const entry = failedLogins.get(key);
+  if (entry && entry.resetAt >= now) return void entry.count++;
+  // Usernames come from strangers, so old entries have to go somewhere.
+  if (failedLogins.size > 5000) for (const [k, v] of failedLogins) if (v.resetAt < now) failedLogins.delete(k);
+  failedLogins.set(key, { count: 1, resetAt: now + windowMs });
+}
+
+const accountKey = (username: string) => `account:${username.trim().toLowerCase()}`;
+
+/**
+ * Has this account been guessed at too often to let a new address try?
+ *
+ * Only an address they have never signed in from. If the limit applied to everyone, getting ten passwords
+ * wrong would be a way to lock somebody else out of their own account.
+ */
+function accountGuarded(username: string, ip: string): boolean {
+  if (!tooManyFailures(accountKey(username))) return false;
+  const user = getUserByName(username);
+  return !user || !hasSignedInFrom(user.id, ip);
 }
 
 export function buildApp(rt: Runtime, hub: () => Hub): Express {
@@ -142,26 +174,33 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     next();
   };
 
+  /** Bookmarks, downloads and uploads belong to everyone; a viewer only watches. */
+  const canChangeShared = (req: Request, res: Response, next: NextFunction) => {
+    if (!roleCan(req.user!.role, 'input.send')) return res.status(403).json({ error: 'forbidden' });
+    next();
+  };
+
   // --- auth ----------------------------------------------------------------
 
   const Credentials = z.object({ username: z.string().min(1).max(64), password: z.string().min(1).max(256) });
 
   app.post('/api/auth/login', (req, res) => {
     const ip = req.ip ?? 'unknown';
-    if (loginRateLimited(ip)) {
+    const parsed = Credentials.safeParse(req.body);
+    if (tooManyFailures(ip) || (parsed.success && accountGuarded(parsed.data.username, ip))) {
       log.warn('login rate limited', { ip });
       return res.status(429).json({ error: 'too_many_attempts' });
     }
-    const parsed = Credentials.safeParse(req.body);
     if (!parsed.success) {
-      recordFailedLogin(ip);
+      countFailure(ip, LOGIN_WINDOW_MS);
       return res.status(400).json({ error: 'invalid_request' });
     }
     const user = authenticate(parsed.data.username, parsed.data.password);
     if (!user) {
-      recordFailedLogin(ip);
+      countFailure(ip, LOGIN_WINDOW_MS);
+      countFailure(accountKey(parsed.data.username), ACCOUNT_WINDOW_MS);
       log.warn('failed login', { username: parsed.data.username.slice(0, 40), ip });
-      audit('auth.login.failed', { detail: { username: parsed.data.username.slice(0, 40) } });
+      audit('auth.login.failed', { detail: { username: parsed.data.username.slice(0, 40), ip } });
       // Same message for unknown user and wrong password.
       return res.status(401).json({ error: 'invalid_credentials' });
     }
@@ -174,6 +213,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
 
   app.post('/api/auth/logout', authed, (req, res) => {
     deleteSession(req.sessionId!);
+    hub().disconnectSession(req.sessionId!);
     res.setHeader('Set-Cookie', serializeCookie(null));
     audit('auth.logout', { userId: req.user!.id });
     res.json({ ok: true });
@@ -184,18 +224,58 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
   });
 
   app.post('/api/auth/password', authed, (req, res) => {
-    const parsed = z.object({ password: z.string().min(8).max(256) }).safeParse(req.body);
+    const parsed = z
+      .object({ current: z.string().min(1).max(256), password: z.string().min(8).max(256) })
+      .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'password_too_short' });
+    // Otherwise a machine left signed in for a minute is an account lost for good.
+    const guesses = `password:${req.user!.id}`;
+    if (tooManyFailures(guesses)) return res.status(429).json({ error: 'too_many_attempts' });
+    if (!verifyPassword(parsed.data.current, req.user!.password_hash)) {
+      countFailure(guesses, ACCOUNT_WINDOW_MS);
+      return res.status(403).json({ error: 'wrong_password' });
+    }
     setUserPassword(req.user!.id, parsed.data.password);
+    hub().disconnectUser(req.user!.id, 'password changed - sign in again');
     audit('auth.password.change', { userId: req.user!.id });
     res.json({ ok: true });
   });
+
+  /** Where an account is signed in. Your own here; an admin gets everyone's. */
+  const sessionInfo = (req: Request) => {
+    const connected = hub().connectedSessions();
+    return (s: SessionRow) => ({
+      id: sessionHandle(s.id),
+      userId: s.user_id,
+      createdAt: s.created_at,
+      ip: s.ip,
+      userAgent: s.user_agent,
+      connected: connected.has(s.id),
+      current: s.id === req.sessionId,
+    });
+  };
+  const endSession = (req: Request, res: Response, sessions: SessionRow[]) => {
+    const found = sessions.find((s) => sessionHandle(s.id) === param(req, 'sessionId'));
+    if (!found) return res.status(404).json({ error: 'not_found' });
+    deleteSession(found.id);
+    hub().disconnectSession(found.id);
+    audit('auth.session.end', { userId: req.user!.id, detail: { target: found.user_id, ip: found.ip } });
+    res.json({ ok: true });
+  };
+  app.get('/api/auth/sessions', authed, (req, res) =>
+    res.json({ sessions: listSessions(req.user!.id).map(sessionInfo(req)) }),
+  );
+  app.delete('/api/auth/sessions/:sessionId', authed, (req, res) => endSession(req, res, listSessions(req.user!.id)));
+  app.get('/api/admin/sessions', authed, adminOnly, (req, res) =>
+    res.json({ sessions: listSessions().map(sessionInfo(req)) }),
+  );
+  app.delete('/api/admin/sessions/:sessionId', authed, adminOnly, (req, res) => endSession(req, res, listSessions()));
 
   // --- state ---------------------------------------------------------------
 
   app.get('/api/state', authed, (req, res) => {
     touchUser(req.user!.id, null);
-    res.json({ state: hub().state(), self: publicUser(req.user!) });
+    res.json({ state: hub().state(req.user!), self: publicUser(req.user!) });
   });
 
   app.get('/api/metrics', authed, (_req, res) => {
@@ -203,27 +283,26 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     res.json(rt.metrics.snapshot(hub().connectionCount()));
   });
 
-  /** Unauthenticated liveness probe for Docker/compose healthchecks. */
+  /** Liveness probe for Docker. Open to anyone, so it says whether it is up and nothing else. */
   app.get('/api/health', (_req, res) => {
     const ok = rt.browser.status === 'running';
-    res.status(ok ? 200 : 503).json({
-      status: rt.browser.status,
-      browserId: rt.browser.browserId,
-      tabs: rt.tabs.count,
-      cdpLatencyMs: rt.health.cdpLatencyMs,
-      uptimeSeconds: Math.round(process.uptime()),
-    });
+    res.status(ok ? 200 : 503).json({ status: rt.browser.status });
   });
 
   /**
    * Self-contained animated page for benchmarking and troubleshooting.
    *
-   * Unauthenticated on purpose: the shared Chromium fetches it and has no
-   * session cookie. It contains no data - just a moving gradient and a counter -
-   * and it exists so the stream can be exercised and measured on an isolated LAN
+   * For this machine without signing in, because the shared Chromium fetches it
+   * and has no session cookie; anyone else signs in first. It contains no data -
+   * just a moving gradient and a counter - and it exists so the stream can be exercised and measured on an isolated LAN
    * with no Internet access at all.
    */
   app.get('/selftest', (req, res) => {
+    // The socket's address, not req.ip, which a header can set. A proxy on this
+    // machine connects from here too, but it says who it is asking for.
+    const local =
+      /^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress ?? '') && !req.headers['x-forwarded-for'];
+    if (!local && !sessionFromRequest(req)) return res.status(401).json({ error: 'unauthorized' });
     /**
      * ?delay=<ms> holds the response back before sending a byte.
      *
@@ -283,6 +362,15 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
       // tell "page JS is not running" apart from "frames are not arriving".
       if (i % 10 === 0) document.title = (p.value ? 'pasted:' + p.value + ' ' : '') + 'self-test ' + i;
     }, 33);
+    // ?tone=440 also plays a note, to check sound without needing the Internet.
+    var hz = Number(new URLSearchParams(location.search).get('tone'));
+    if (hz) {
+      var a = new AudioContext(), o = a.createOscillator(), g = a.createGain();
+      o.frequency.value = hz;
+      g.gain.value = 0.2;
+      o.connect(g).connect(a.destination);
+      o.start();
+    }
   </script>
 </body></html>`);
   };
@@ -311,28 +399,51 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
 
   app.patch('/api/admin/users/:userId', authed, adminOnly, (req, res) => {
     const parsed = z
-      .object({ role: Role.optional(), password: z.string().min(8).max(256).optional() })
+      .object({
+        role: Role.optional(),
+        password: z.string().min(8).max(256).optional(),
+        disabled: z.boolean().optional(),
+      })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'invalid_request' });
     const target = param(req, 'userId');
-    if (parsed.data.role) setUserRole(target, parsed.data.role);
-    if (parsed.data.password) setUserPassword(target, parsed.data.password);
-    audit('admin.user.update', { userId: req.user!.id, detail: { target, role: parsed.data.role } });
+    if (!getUser(target)) return res.status(404).json({ error: 'not_found' });
+    const stepsDown = (parsed.data.role && parsed.data.role !== 'admin') || parsed.data.disabled;
+    if (stepsDown && isLastAdmin(target)) return res.status(409).json({ error: 'last_admin' });
+    if (parsed.data.disabled !== undefined) {
+      setUserDisabled(target, parsed.data.disabled);
+      if (parsed.data.disabled) {
+        deleteUserSessions(target);
+        hub().disconnectUser(target, 'Your account is paused. Ask an admin to turn it back on.');
+      }
+    }
+    if (parsed.data.role) {
+      setUserRole(target, parsed.data.role);
+      hub().refreshUser(target);
+    }
+    if (parsed.data.password) {
+      setUserPassword(target, parsed.data.password);
+      hub().disconnectUser(target, 'password changed - sign in again');
+    }
+    audit('admin.user.update', { userId: req.user!.id, detail: { target, role: parsed.data.role, disabled: parsed.data.disabled, password: !!parsed.data.password || undefined } });
     res.json({ ok: true });
   });
 
   app.delete('/api/admin/users/:userId', authed, adminOnly, (req, res) => {
     if (param(req, 'userId') === req.user!.id) return res.status(400).json({ error: 'cannot_delete_self' });
-    hub().disconnectUser(param(req, 'userId'), 'account removed');
     deleteUserSessions(param(req, 'userId'));
+    hub().disconnectUser(param(req, 'userId'), 'account removed');
     deleteUser(param(req, 'userId'));
+    // Nobody is left who could look at their private tabs.
+    for (const t of rt.tabs.list())
+      if (t.createdBy === param(req, 'userId') && isPrivateTab(t.tabId)) void rt.tabs.close(t.tabId).catch(() => {});
     audit('admin.user.delete', { userId: req.user!.id, detail: { target: param(req, 'userId') } });
     res.json({ ok: true });
   });
 
   app.post('/api/admin/users/:userId/disconnect', authed, adminOnly, (req, res) => {
-    const closed = hub().disconnectUser(param(req, 'userId'));
     deleteUserSessions(param(req, 'userId'));
+    const closed = hub().disconnectUser(param(req, 'userId'));
     audit('admin.user.disconnect', { userId: req.user!.id, detail: { target: param(req, 'userId'), closed } });
     res.json({ ok: true, closed });
   });
@@ -361,15 +472,33 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
   });
 
   app.get('/api/admin/audit', authed, adminOnly, (req, res) => {
-    const limit = Number(req.query.limit ?? 100);
-    res.json({ events: recentAudit(Number.isFinite(limit) ? limit : 100) });
+    const kind = String(req.query.kind ?? '');
+    res.json({
+      events: recentAudit(Number(req.query.limit) || 100, kind in AUDIT_KINDS ? (kind as AuditKind) : undefined),
+    });
+  });
+
+  /** The dashboard's timeline: when people were here and when they opened a tab, never what was in it. */
+  app.get('/api/admin/activity', authed, adminOnly, (_req, res) => {
+    const now = Date.now();
+    const since = now - 12 * 3_600_000;
+    const events = presenceEvents(since);
+    res.json({
+      since,
+      now,
+      online: onlineSpans(events, since, now),
+      tabsOpened: events
+        .filter((e) => e.action === 'tab.create' && e.user_id && e.at >= since)
+        .map((e) => ({ userId: e.user_id!, at: e.at })),
+      failedSignIns: failedSignIns(now - 24 * 3_600_000),
+    });
   });
 
   // --- bookmarks, history, address-bar suggestions --------------------------
 
   app.get('/api/bookmarks', authed, (_req, res) => res.json({ bookmarks: listBookmarks() }));
 
-  app.post('/api/bookmarks', authed, (req, res) => {
+  app.post('/api/bookmarks', authed, canChangeShared, (req, res) => {
     const parsed = z.object({ url: z.string().min(1).max(2048), title: z.string().max(300).optional() }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'invalid_request' });
     const url = normalizeUrl(parsed.data.url);
@@ -379,7 +508,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     res.status(201).json({ bookmark });
   });
 
-  app.delete('/api/bookmarks/:name', authed, (req, res) => {
+  app.delete('/api/bookmarks/:name', authed, canChangeShared, (req, res) => {
     removeBookmark(param(req, 'name'));
     res.json({ ok: true });
   });
@@ -466,9 +595,16 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
         manifestVersion: e.manifestVersion,
         permissions: e.permissions,
         sizeBytes: e.sizeBytes,
+        loaded: extensionsAtLaunch.has(`${e.id}@${e.version}`),
       })),
-      // Chromium reads --load-extension once, at launch.
-      restartRequiredToApply: true,
+      // Chromium reads --load-extension once, at launch, so what is installed and
+      // what is running can differ: added since, or removed and still running.
+      restartNeeded:
+        [...extensionsAtLaunch].sort().join() !==
+        listExtensions()
+          .map((e) => `${e.id}@${e.version}`)
+          .sort()
+          .join(),
     });
   });
 
@@ -565,7 +701,8 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
   // --- tab permissions -----------------------------------------------------
 
   app.get('/api/tabs/:tabId/grants', authed, (req, res) => {
-    if (!rt.tabs.get(param(req, 'tabId'))) return res.status(404).json({ error: 'tab_not_found' });
+    const tabId = param(req, 'tabId');
+    if (!rt.tabs.get(tabId) || !canViewTab(req.user!, tabId)) return res.status(404).json({ error: 'tab_not_found' });
     res.json({ grants: listTabGrants(param(req, 'tabId')) });
   });
 
@@ -579,13 +716,14 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
       tabId: param(req, 'tabId'),
       detail: { target: param(req, 'userId'), permission: parsed.data.permission },
     });
-    hub().broadcast({ type: 'tab.permissions', tabId: param(req, 'tabId'), permission: parsed.data.permission });
+    hub().pushPermission(param(req, 'userId'), param(req, 'tabId'));
     res.json({ ok: true });
   });
 
   app.delete('/api/tabs/:tabId/grants/:userId', authed, (req, res) => {
     if (req.user!.role !== 'admin') return res.status(403).json({ error: 'forbidden' });
     revokeTab(param(req, 'tabId'), param(req, 'userId'));
+    hub().pushPermission(param(req, 'userId'), param(req, 'tabId'));
     audit('tab.revoke', { userId: req.user!.id, tabId: param(req, 'tabId'), detail: { target: param(req, 'userId') } });
     res.json({ ok: true });
   });
@@ -616,7 +754,8 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     createReadStream(file).pipe(res);
   });
 
-  app.delete('/api/downloads/:name', authed, (req, res) => {
+  app.delete('/api/downloads/:name', authed, canChangeShared, (req, res) => {
+    if (!config.downloadsEnabled) return res.status(404).json({ error: 'disabled' });
     const file = path.join(config.downloadDir, path.basename(param(req, 'name')));
     if (existsSync(file)) unlinkSync(file);
     res.json({ ok: true });
@@ -634,9 +773,8 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
    * Raw-body upload into UPLOAD_DIR. Chromium can only ever see this directory,
    * so a page cannot reach anything else on the container filesystem.
    */
-  app.post('/api/uploads/:name', authed, (req, res) => {
+  app.post('/api/uploads/:name', authed, canChangeShared, (req, res) => {
     if (!config.uploadsEnabled) return res.status(404).json({ error: 'disabled' });
-    if (!roleCan(req.user!.role, 'input.send')) return res.status(403).json({ error: 'forbidden' });
     const length = Number(req.headers['content-length'] ?? 0);
     if (length > config.maxUploadBytes) return res.status(413).json({ error: 'too_large' });
     const name = safeName(param(req, 'name'));
@@ -659,6 +797,12 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
   return app;
 }
 
+/**
+ * How a session is named to people. Not its id: that is half of the cookie, and
+ * a list on somebody's screen is no place for it.
+ */
+const sessionHandle = (sessionId: string) => createHash('sha256').update(sessionId).digest('hex').slice(0, 20);
+
 /** Route params exist whenever the route matched; this keeps TS happy without noise. */
 const param = (req: Request, name: string): string => req.params[name] ?? '';
 
@@ -671,6 +815,8 @@ function publicUser(u: UserRow) {
     createdAt: u.created_at,
     lastSeenAt: u.last_seen_at,
     lastTabId: u.last_tab_id,
+    disabled: !!u.disabled,
+    color: colorForIndex(userColorIndex(u.id)),
   };
 }
 

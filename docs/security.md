@@ -18,13 +18,18 @@ client ──► authenticated REST/WebSocket ──► browser controller ─�
 Structural, not merely configured:
 
 - Chromium is launched with `--remote-debugging-address=127.0.0.1`.
-- Chromium is a **child of the server process, in the same container**, so the
-  only thing that can reach loopback is the server itself.
+- Chromium is a **child of the server process, in the same container**, so
+  nothing outside that container can reach loopback.
+- **The browser's own pages can**, and the port answers plain GETs, so Chromium is
+  also launched with `--host-resolver-rules=MAP *:<port> ^NOTFOUND`: no page,
+  redirect or script in it can connect to that port under any name or address.
+  Verified in `integration.test.ts` ("the shared browser cannot reach its own
+  debugging port").
 - Port 9222 is not published, not in `EXPOSE`, and not on any Docker network.
 - No route or message type forwards a raw CDP command **except** the DevTools
   proxy described below, which is disabled by default.
-- `CDP_PORT=0` is supported (OS-assigned port, discovered via the profile's
-  `DevToolsActivePort`) so a fixed port cannot be squatted or guessed.
+- `CDP_PORT=0` is supported (a free port is picked at each launch) so a fixed port
+  cannot be squatted or guessed.
 
 ## DevTools (`DEVTOOLS_ENABLED`, off by default)
 
@@ -72,8 +77,14 @@ afterwards. It is a debugging tool, not an operating mode.
   *and* deletes their sessions, so a reconnect cannot resume.
 - **WebSocket**: authenticated at upgrade from the same cookie. No token in the
   URL - URLs end up in logs and proxy history.
+- **Changing a password** asks for the current one and signs out every device.
+  Everyone can see and end their own sessions; admins can end anyone's.
 - **Login throttling**: 10 *failed* attempts per IP per minute → HTTP 429, for
-  correct passwords too until the window passes. Only failures count: on a LAN
+  correct passwords too until the window passes. Failures are counted per account
+  as well, (10 in 15 minutes), so guessing from many addresses is slowed too. An address
+  the account has signed in from before is exempt, so strangers cannot lock its owner
+  out there. (Docker Desktop shows every device as the same address, so there these
+  limits and the device list cannot tell devices apart.) Only failures count: on a LAN
   everyone shares the router's address, so throttling successful logins would
   have colleagues locking each other out while doing nothing extra against
   guessing.
@@ -91,7 +102,18 @@ controls as a courtesy; it is never the check.
 |---|---|
 | `admin` | everything: tabs, users, grants, browser restart, cookie inspection, audit |
 | `user` | view and control permitted tabs, create/close/rename tabs, see presence |
-| `viewer` | view only - **input is refused server-side even if granted control** |
+| `viewer` | view only - **input is refused server-side even if granted control**, and so is adding or removing shared bookmarks, downloads and uploads |
+
+Changes to an account apply to sessions already open: a new role takes effect on
+the next message, and a password change or sign-out closes the sockets it covers.
+
+The last working admin cannot be demoted, paused or removed.
+
+Every `/api` route and both WebSockets check the session themselves; a test walks
+the route table so a new one cannot be added open. `/login`, `/browser` and `/admin`
+redirect people to the page they may use, but that is a courtesy, not the check.
+Open without a session: signing in, `/api/health` (status only), `/selftest` from the
+server's own machine, and the built JS, CSS and font files.
 
 Per-tab grants (`view` / `control` / `admin`) override the default for a `user`;
 a `viewer` is capped at `view` regardless, so a mistaken grant cannot turn one
@@ -122,6 +144,21 @@ between them.
 
 Role admins keep `admin` on every tab: somebody has to be able to close a tab
 whose owner has gone home.
+
+### Private tabs
+
+The owner of a tab, and only the owner, can make it private. Everyone else then gets
+nothing about it: no name, address, picture, sound, cursor or presence. Admins are
+told that it exists and whose it is, and can close it. Tabs opened from it, copies of
+it and reopening it stay private, it survives a restart, and its addresses are kept
+out of the shared history and the audit log.
+
+Chromium's own history, downloads and settings pages never open in a tab, and
+Ctrl+Shift+T goes through Orbit, because Chromium does not know whose tab it was.
+
+It does not separate anything else: website logins, downloads, uploads and bookmarks
+are shared by everyone, and an admin with server access or an installed extension can
+still see inside the browser.
 
 ### Session cookies at rest (`PERSIST_SESSION_COOKIES`, off by default)
 
@@ -174,6 +211,12 @@ asks for, which means it can see every user's session. So:
 - Chromium is launched with `--disable-extensions-except` pinned to exactly the
   installed set, so nothing left in the profile from an earlier run loads
   unnoticed.
+
+Orbit also loads one extension of its own, `apps/server/audio-extension`, which
+records tab sound. It is the only one allowed to record without a click
+(`--allowlisted-extension-id`), it accepts no messages from pages or other
+extensions, and it exposes no files to pages. Whoever may watch a tab may hear it.
+`AUDIO_ENABLED=false` keeps it from loading at all.
 
 ## CSRF and origin
 
@@ -264,7 +307,8 @@ and IP; successful ones log the user id.
 Audit table: logins (including failures), logouts, tab create/close/navigate,
 permission grants and revocations, user management, browser restarts, cookie
 clears, uploads. Input events are deliberately not audited - thousands of rows a
-second with no forensic value.
+second with no forensic value. Addresses typed into ordinary tabs are stored
+(`tab.navigate`), but the dashboard does not show them.
 
 ## Before exposing this to the Internet
 

@@ -7,6 +7,51 @@ export interface SelfUser {
   lastTabId: string | null;
 }
 
+/** An account as an admin sees it. */
+export interface Person extends SelfUser {
+  createdAt: number;
+  lastSeenAt: number | null;
+  disabled: boolean;
+  color: string;
+}
+
+/** One place an account is signed in. */
+export interface Device {
+  id: string;
+  userId: string;
+  createdAt: number;
+  ip: string | null;
+  userAgent: string | null;
+  connected: boolean;
+  current: boolean;
+}
+
+export interface Activity {
+  since: number;
+  now: number;
+  online: { userId: string; from: number; to: number }[];
+  tabsOpened: { userId: string; at: number }[];
+  /** The last 24 hours, one row per name and address. */
+  failedSignIns: { username: string; ip: string | null; count: number; lastAt: number }[];
+}
+
+export interface AuditEvent {
+  id: string;
+  at: number;
+  user_id: string | null;
+  action: string;
+  detail: string | null;
+}
+
+export interface Extension {
+  id: string;
+  name: string;
+  version: string;
+  permissions: string[];
+  /** Whether the running browser started with it. */
+  loaded: boolean;
+}
+
 export interface Bookmark {
   id: string;
   url: string;
@@ -43,23 +88,52 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** What to tell someone when a request was refused. */
+const REASONS: Record<string, string> = {
+  last_admin: 'This is the only admin. Make someone else an admin first.',
+  username_taken: 'That username is already in use.',
+  wrong_password: 'The current password is wrong.',
+  password_too_short: 'Use at least 8 characters.',
+  too_many_attempts: 'Too many wrong passwords. Wait a few minutes and try again.',
+  browser_unavailable: 'The browser is not running right now. Try again in a moment.',
+  invalid_request: 'Check what you typed and try again.',
+  not_found: 'That is already gone.',
+};
+export const explain = (err: unknown): string =>
+  err instanceof ApiError
+    ? (REASONS[err.message] ?? (/\s/.test(err.message) ? err.message : 'That did not work. Try again.'))
+    : 'Orbit could not be reached. Check your connection.';
+
+const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
+
 export const api = {
   me: () => request<{ user: SelfUser }>('/api/auth/me'),
   login: (username: string, password: string) =>
     request<{ user: SelfUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   restartBrowser: () => request<{ ok: boolean }>('/api/admin/browser/restart', { method: 'POST' }),
-  users: () => request<{ users: (SelfUser & { createdAt: number; lastSeenAt: number | null })[] }>('/api/admin/users'),
+  users: () => request<{ users: Person[] }>('/api/admin/users'),
   createUser: (body: { username: string; password: string; role: string; displayName?: string }) =>
     request<{ user: SelfUser }>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   deleteUser: (userId: string) => request<{ ok: boolean }>(`/api/admin/users/${userId}`, { method: 'DELETE' }),
-  disconnectUser: (userId: string) =>
-    request<{ ok: boolean; closed: number }>(`/api/admin/users/${userId}/disconnect`, { method: 'POST' }),
+  updateUser: (userId: string, change: { role?: SelfUser['role']; password?: string; disabled?: boolean }) =>
+    request<{ ok: boolean }>(`/api/admin/users/${userId}`, json('PATCH', change)),
+  /** Signs the account out everywhere, this window included. */
+  changePassword: (current: string, password: string) =>
+    request<{ ok: boolean }>('/api/auth/password', json('POST', { current, password })),
+  /** Your own devices, or everyone's for an admin. */
+  devices: (everyone: boolean) =>
+    request<{ sessions: Device[] }>(everyone ? '/api/admin/sessions' : '/api/auth/sessions'),
+  signOutDevice: (id: string, everyone: boolean) =>
+    request<{ ok: boolean }>(`${everyone ? '/api/admin/sessions' : '/api/auth/sessions'}/${id}`, { method: 'DELETE' }),
+  activity: () => request<Activity>('/api/admin/activity'),
   cookies: () => request<{ domains: { domain: string; count: number; sessionCookies: number }[] }>('/api/admin/cookies'),
-  audit: () =>
-    request<{ events: { id: string; at: number; user_id: string | null; action: string; detail: string | null }[] }>(
-      '/api/admin/audit?limit=50',
-    ),
+  /** Signs the shared browser out of one website, or of all of them. */
+  clearCookies: (domain?: string) =>
+    request<{ ok: boolean }>(`/api/admin/cookies${domain ? `?domain=${encodeURIComponent(domain)}` : ''}`, {
+      method: 'DELETE',
+    }),
+  audit: (kind: string) => request<{ events: AuditEvent[] }>(`/api/admin/audit?limit=200&kind=${kind}`),
   downloads: () => request<{ files: { name: string; size: number; modified: number }[] }>('/api/downloads'),
   uploads: () => request<{ files: { name: string; size: number }[] }>('/api/uploads'),
   upload: async (file: File) => {
@@ -101,11 +175,7 @@ export const api = {
       '/api/admin/extensions/store',
       { method: 'POST', body: JSON.stringify({ id }) },
     ),
-  extensions: () =>
-    request<{
-      extensions: { id: string; name: string; version: string; manifestVersion: number; permissions: string[]; sizeBytes: number }[];
-      restartRequiredToApply: boolean;
-    }>('/api/admin/extensions'),
+  extensions: () => request<{ extensions: Extension[]; restartNeeded: boolean }>('/api/admin/extensions'),
   installExtension: async (file: File) => {
     const res = await fetch(`/api/admin/extensions/${encodeURIComponent(file.name)}`, {
       method: 'POST',

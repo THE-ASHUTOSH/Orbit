@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Orbit sound",
+  "description": "Part of Orbit: hands the sound of a tab to the server. See src/browser/AudioManager.ts.",
+  "version": "1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtyzWSMi6GG/HPLgmMT7b0EvSFfrPyIo/CV1QGNizhY3U017l/8Fr+n9TFDI4YjEeVij39GoLrAbMKjjEZpC+gvCqy+jW9sxDHEHHYrY6bQTppispK0PCimbDdiR6E/hpdy/0B2cD6TSd4TXXFtHXgnbm9eRY+njksVpOxoHK5xVUkUGPaDASIIKtjlgHxZkFYI12o3Xv2x2xCNr2mdUca4+QFxKk/e8yjfTePrE81g6RrLi7TIoMZnNEyazGlomSC/5Y/Npcxp2lBMLNhBQSjYIFI/1mJrKtqwAhclTci3FBWbFx4dAL56zLWRtPBfaizESaC9KBdChKEYueg9EllwIDAQAB",
+  "permissions": ["tabCapture", "offscreen", "debugger"],
+  "background": { "service_worker": "sw.js" }
+}
