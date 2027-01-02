@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 .env
+.env.old-*
 data/
 .orbit-cache/
 data-dev/

@@ -185,6 +185,17 @@ npm install && npm run build && npm test
 `kill` only signals processes matched against this repo's path or the tests'
 `orbit-itest-` temp profiles, so it will not touch your own browser.
 
+## A change in `.env` does nothing
+
+Two usual reasons. `.env` is read when the container is created, so run `./orbit up`
+after editing it. And a setting saved in the dashboard wins over `.env`: open
+Dashboard > Settings and choose **Use the original** next to it. If you cannot get
+in, this removes every setting saved there:
+
+```bash
+docker exec orbit rm /data/settings.env && docker restart orbit
+```
+
 ## Reset everything
 
 ```bash

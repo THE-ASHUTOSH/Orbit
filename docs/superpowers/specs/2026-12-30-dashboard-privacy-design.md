@@ -37,7 +37,7 @@ sessions; admins can pause accounts and end any session; failed sign-ins record 
 
 ## My calls
 
-- Typed addresses in ordinary tabs are still logged, as before. The user has not decided on that yet.
+- No page address is saved with a person's name any more (decided 2027-01-01).
 - `/admin` is a separate page load, not a client-side route: the server then checks every visit.
 - Tabs nobody owns are listed under "Your tabs", because anyone may use and close them.
 

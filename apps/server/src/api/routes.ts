@@ -22,6 +22,8 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { Role, TabPermission, colorForIndex } from '@orbit/protocol';
 import { config } from '../config.js';
+import { listSettings, saveSettings } from '../settings.js';
+import { addresses, saveNextPort } from '../addresses.js';
 import { log } from '../log.js';
 import { id } from '../ids.js';
 import { onlineSpans } from '../activity.js';
@@ -448,12 +450,65 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     res.json({ ok: true, closed });
   });
 
+  app.post('/api/admin/browser/stop', authed, adminOnly, async (req, res) => {
+    if (rt.browser.isDown) return res.status(409).json({ error: 'browser_is_stopped' });
+    audit('admin.browser.stop', { userId: req.user!.id });
+    await rt.shutdown();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/browser/start', authed, adminOnly, (req, res) => {
+    if (!rt.browser.isDown) return res.status(409).json({ error: 'browser_is_running' });
+    audit('admin.browser.start', { userId: req.user!.id });
+    void rt.browser.resume().catch((err) => log.error('admin start failed', { err }));
+    res.status(202).json({ ok: true });
+  });
+
   app.post('/api/admin/browser/restart', authed, adminOnly, (req, res) => {
+    if (rt.browser.isDown) return res.status(409).json({ error: 'browser_is_stopped' });
     audit('admin.browser.restart', { userId: req.user!.id });
     // Fire and forget: the restart takes seconds and clients learn from the
     // browser.status broadcast, not from this response.
     void rt.browser.restart().catch((err) => log.error('admin restart failed', { err }));
     res.status(202).json({ ok: true });
+  });
+
+  const settings = () => ({
+    settings: listSettings(),
+    canRestart: config.restartsItself,
+    addresses: addresses(),
+  });
+  app.get('/api/admin/settings', authed, adminOnly, (_req, res) => {
+    res.json(settings());
+  });
+
+  app.put('/api/admin/settings', authed, adminOnly, (req, res) => {
+    const parsed = z.record(z.string(), z.string().max(2048).nullable()).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'invalid_request' });
+    const problem = saveSettings(parsed.data);
+    if (problem) return res.status(400).json({ error: problem });
+    audit('admin.settings.change', { userId: req.user!.id, detail: { settings: Object.keys(parsed.data) } });
+    res.json(settings());
+  });
+
+  app.put('/api/admin/port', authed, adminOnly, (req, res) => {
+    if (!config.publishedPort) return res.status(409).json({ error: 'cannot_change_port' });
+    const port = Number((req.body as { port?: unknown } | undefined)?.port);
+    const problem = saveNextPort(port);
+    if (problem) return res.status(400).json({ error: problem });
+    audit('admin.port.change', { userId: req.user!.id, detail: { port } });
+    res.json(settings());
+  });
+
+  app.post('/api/admin/restart', authed, adminOnly, (req, res) => {
+    if (!config.restartsItself) return res.status(409).json({ error: 'cannot_restart' });
+    audit('admin.restart', { userId: req.user!.id });
+    res.status(202).json({ ok: true });
+    // The same way out as `docker stop`, and a second one in case it gets stuck.
+    res.once('finish', () => {
+      process.kill(process.pid, 'SIGTERM');
+      setTimeout(() => process.exit(1), 20_000).unref();
+    });
   });
 
   app.get('/api/admin/cookies', authed, adminOnly, (_req, res) => {
@@ -504,7 +559,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     const url = normalizeUrl(parsed.data.url);
     if (!url) return res.status(400).json({ error: 'navigation_blocked' });
     const bookmark = addBookmark(url, parsed.data.title ?? '', req.user!.id);
-    audit('bookmark.add', { userId: req.user!.id, detail: { url } });
+    audit('bookmark.add', { userId: req.user!.id });
     res.status(201).json({ bookmark });
   });
 

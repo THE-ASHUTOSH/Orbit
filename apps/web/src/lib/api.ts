@@ -52,6 +52,33 @@ export interface Extension {
   loaded: boolean;
 }
 
+/** One setting. `value` is what the next start will use, `running` what this one does. */
+export interface Setting {
+  key: string;
+  kind: 'number' | 'switch' | 'address' | 'timezone';
+  min?: number;
+  max?: number;
+  fraction?: boolean;
+  value: string;
+  running: string;
+  /** What it goes back to without the dashboard's change. */
+  original: string;
+  /** Changed in the dashboard, rather than left as the server was set up. */
+  saved: boolean;
+}
+export interface ServerSettings {
+  settings: Setting[];
+  canRestart: boolean;
+  addresses: {
+    port: number;
+    /** The one Orbit moves to the next time it is started on its computer. */
+    nextPort: number;
+    /** Of the computer Orbit runs on, as other devices see it. */
+    lan: string | null;
+    canChangePort: boolean;
+  };
+}
+
 export interface Bookmark {
   id: string;
   url: string;
@@ -96,6 +123,8 @@ const REASONS: Record<string, string> = {
   password_too_short: 'Use at least 8 characters.',
   too_many_attempts: 'Too many wrong passwords. Wait a few minutes and try again.',
   browser_unavailable: 'The browser is not running right now. Try again in a moment.',
+  browser_is_stopped: 'The browser is already stopped.',
+  browser_is_running: 'The browser is already running.',
   invalid_request: 'Check what you typed and try again.',
   not_found: 'That is already gone.',
 };
@@ -112,6 +141,15 @@ export const api = {
     request<{ user: SelfUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   restartBrowser: () => request<{ ok: boolean }>('/api/admin/browser/restart', { method: 'POST' }),
+  /** Stays down until startBrowser. Orbit itself keeps answering. */
+  stopBrowser: () => request<{ ok: boolean }>('/api/admin/browser/stop', { method: 'POST' }),
+  startBrowser: () => request<{ ok: boolean }>('/api/admin/browser/start', { method: 'POST' }),
+  settings: () => request<ServerSettings>('/api/admin/settings'),
+  saveSettings: (changes: Record<string, string | null>) =>
+    request<ServerSettings>('/api/admin/settings', json('PUT', changes)),
+  changePort: (port: number) => request<ServerSettings>('/api/admin/port', json('PUT', { port })),
+  /** Everything, not just the browser: this is what makes saved settings count. */
+  restartOrbit: () => request<{ ok: boolean }>('/api/admin/restart', { method: 'POST' }),
   users: () => request<{ users: Person[] }>('/api/admin/users'),
   createUser: (body: { username: string; password: string; role: string; displayName?: string }) =>
     request<{ user: SelfUser }>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),

@@ -143,6 +143,9 @@ Logins survive `docker compose restart`, `down`/`up`, and image rebuilds.
 `docker compose down -v` **deletes all of it**, including every logged-in session
 inside the browser.
 
+If `.env` has a `DATA_VOLUME` line, that Orbit was started with "start new" and uses
+that volume instead; use its name below. `./orbit backup` does so by itself.
+
 Backup (stop first so Chromium flushes its profile):
 
 ```bash

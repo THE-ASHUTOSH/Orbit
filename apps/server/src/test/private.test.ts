@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   openInMemoryForTests,
   createUser,
+  getTabRow,
   grantTab,
   insertTab,
   isPrivateTab,
@@ -61,6 +62,25 @@ test('private: "reopen closed tab" never opens somebody else’s', () => {
   // Same millisecond is possible; the private one is what must never win for others.
   assert.equal(lastClosedTab(other.id)?.id, 'tab_PUBLIC');
   assert.equal(lastClosedTab(admin.id)?.id, 'tab_PUBLIC');
+});
+
+test('a closed tab keeps its address only while it is the one to reopen', () => {
+  const close = (id: string, createdBy: string, isPrivate: boolean) => {
+    row(id, createdBy, isPrivate);
+    markTabClosed(id);
+  };
+  const address = (id: string) => getTabRow(id)!.url;
+  close('tab_ONE', owner.id, false);
+  close('tab_MINE', owner.id, true);
+  close('tab_THEIRS', other.id, true);
+  assert.ok(address('tab_ONE') && address('tab_MINE') && address('tab_THEIRS'), 'each is still somebody’s to reopen');
+
+  close('tab_TWO', other.id, false);
+  assert.equal(address('tab_ONE'), '', 'anyone can reopen the newest ordinary tab, so the one before it is forgotten');
+  close('tab_MINE2', owner.id, true);
+  assert.equal(address('tab_MINE'), '');
+  assert.ok(address('tab_THEIRS'), 'somebody else’s private tab is not affected');
+  assert.ok(address('tab_TWO'));
 });
 
 test('timeline: overlapping windows are one stretch, and a restart ends it', () => {

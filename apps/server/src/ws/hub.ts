@@ -518,7 +518,6 @@ export class Hub {
 
       case 'tab.navigate': {
         if (!canControlTab(conn.user, msg.tabId)) return conn.fail('forbidden', msg.tabId);
-        audit('tab.navigate', { userId: conn.userId, tabId: msg.tabId, detail: isPrivateTab(msg.tabId) ? { private: true } : { url: msg.url.slice(0, 200) } });
         void this.rt.tabs.navigate(msg.tabId, msg.url).catch((err) => this.failAsync(conn, err, msg.type, msg.tabId));
         return;
       }

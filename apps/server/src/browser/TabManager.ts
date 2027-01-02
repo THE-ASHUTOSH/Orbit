@@ -451,7 +451,7 @@ export class TabManager extends EventEmitter {
         createdBy: opts.createdBy,
         private: isPrivateTab(tabId),
       });
-      audit('tab.create', { userId: opts.createdBy, tabId, detail: isPrivateTab(tabId) ? { private: true } : { url } });
+      audit('tab.create', { userId: opts.createdBy, tabId, detail: isPrivateTab(tabId) ? { private: true } : undefined });
     } else {
       updateTabTarget(tabId, targetId);
     }
@@ -557,7 +557,7 @@ export class TabManager extends EventEmitter {
         createdBy: privateOwner,
         private: !!privateOwner,
       });
-      log.info('adopted new browser target', { tabId, url: privateOwner ? 'private' : tab.url });
+      log.info('adopted new browser target', { tabId });
     }
 
     await this.setupPage(tab);
@@ -703,7 +703,7 @@ export class TabManager extends EventEmitter {
   private async onRendererCrash(e: CdpEvent): Promise<void> {
     const tab = this.tabForSession(e.sessionId ?? '');
     if (!tab) return;
-    log.error('page renderer crashed - reloading', { tabId: tab.tabId, url: isPrivateTab(tab.tabId) ? 'private' : tab.url });
+    log.error('page renderer crashed - reloading', { tabId: tab.tabId });
     tab.loading = true;
     this.emit('tab.crashed', tab);
     await this.cdp!.send('Page.reload', {}, tab.sessionId).catch((err) =>

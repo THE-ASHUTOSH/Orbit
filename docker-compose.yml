@@ -63,6 +63,10 @@ services:
       MDNS_ENABLED: ${MDNS_ENABLED:-false}
       TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      # True because of `restart:` above. Gives the dashboard its restart button.
+      ORBIT_RESTARTS_ITSELF: 'true'
+      # So the dashboard can show the address. In the container it is always 3030.
+      ORBIT_PUBLISHED_PORT: ${APP_PORT:-3030}
 
     volumes:
       # Everything that must survive a restart: the Chromium profile (cookies,
@@ -105,4 +109,5 @@ services:
 
 volumes:
   browser-data:
-    name: orbit-data
+    # Another name is another, separate Orbit: "start new" in ./orbit up sets one.
+    name: ${DATA_VOLUME:-orbit-data}

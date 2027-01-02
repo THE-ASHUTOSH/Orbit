@@ -383,6 +383,19 @@ export class BrowserManager extends EventEmitter {
     });
   }
 
+  /** Whether start() would do anything: an admin stopped it, or it gave up on its own. */
+  get isDown(): boolean {
+    return !this.proc && !this.starting && (this._status === 'stopped' || this._status === 'crashed');
+  }
+
+  /** Bring it back after shutdown(), or after it crashed too often and gave up. */
+  async resume(): Promise<void> {
+    this.shuttingDown = false;
+    this.restartTimer = null;
+    this.consecutiveFailures = 0;
+    await this.start();
+  }
+
   /** Graceful shutdown: no restart, profile flushed. */
   async shutdown(): Promise<void> {
     this.shuttingDown = true;

@@ -276,6 +276,7 @@ export class Runtime extends EventEmitter {
     await this.browser.start();
   }
 
+  /** Also how an admin stops just the browser: browser.resume() brings it back. */
   async shutdown(): Promise<void> {
     this.health.stop();
     await this.streams.stopAll();

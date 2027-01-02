@@ -1,6 +1,7 @@
-/** Environment -> typed config. Read once at startup; nothing else reads env. */
+/** Environment -> typed config. Read once at startup; only settings.ts also reads env. */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { applySaved } from './settings.js';
 
 const bool = (v: string | undefined, dflt: boolean) =>
   v === undefined || v === '' ? dflt : /^(1|true|yes|on)$/i.test(v);
@@ -25,6 +26,8 @@ function findChromium(): string {
 }
 
 const dataRoot = process.env.DATA_DIR || (existsSync('/data') ? '/data' : path.resolve('data'));
+// First: what an admin saved in the dashboard wins over .env.
+applySaved(dataRoot);
 
 /**
  * A legal device scale factor, or 1.
@@ -187,6 +190,13 @@ export const config = {
   turnServer: process.env.TURN_SERVER || '',
 
   webRoot: process.env.WEB_ROOT || '',
+  /** The port Docker publishes on the computer, which cannot be seen from in here. 0 outside Docker. */
+  publishedPort: int(process.env.ORBIT_PUBLISHED_PORT, 0),
+  /**
+   * Whether something starts Orbit again when it stops, as `restart:` in
+   * docker-compose.yml does. Without that, a restart button would be an off button.
+   */
+  restartsItself: bool(process.env.ORBIT_RESTARTS_ITSELF, false),
 } as const;
 
 export type Config = typeof config;

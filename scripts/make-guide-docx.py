@@ -281,7 +281,7 @@ steps([
     'Starts Docker if it is not already running.',
     'Notices there is no **.env** yet and creates one - so there is no file to write by hand.',
     'Generates a random **SESSION_SECRET** for you. You never see it or choose it.',
-    'Asks you to **choose an admin password**, twice, to catch typos. Eight characters or more.',
+    'Asks you to **choose an admin username and password**, the password twice to catch typos. Eight characters or more.',
     'Fills in the rest of the settings with the values this project actually runs on.',
     'Fetches the default extension and **asks whether you want it installed** - name, version and '
     'what it can access. Answer once; it is remembered. Section 3.2 has the detail.',
@@ -290,17 +290,17 @@ steps([
 ])
 doc.add_paragraph('It looks like this:')
 code([
-    '> no .env yet - creating one',
-    '  choose an admin password (8+ chars):',
+    '  username for the admin account [admin]:',
+    '  password (8+ characters):',
     '  again:',
-    '> wrote .env (chmod 600) - the same settings this project runs on',
+    '> wrote .env - sign in as admin',
     '> building and starting',
     '> waiting for the browser to come up',
     '  open on this machine:  http://127.0.0.1:3030',
     '  open on the LAN:       http://192.168.1.42:3030',
 ])
 doc.add_paragraph(
-    'The password you type there is for the user **admin**. That is the only value you choose, and '
+    'That account is the only thing you choose, and '
     'the only one you need to remember. Everything else is optional and can be changed later - see '
     'Part 3.'
 )
@@ -356,7 +356,7 @@ callout('It can change',
         'That address belongs to the network, not to Orbit: it can change when the host computer '
         'reconnects to Wi-Fi or is restarted. If the link stops working for your team, run '
         './orbit url again and send the new one.')
-doc.add_paragraph('Sign in as admin, with the password you chose in step 1.4.')
+doc.add_paragraph('Sign in with the username and password you chose in step 1.4.')
 callout('Mac users on Chrome',
         'If that address gives "This site can\'t be reached - ERR_ADDRESS_UNREACHABLE" while it '
         'works in Safari, it is a macOS permission, not a network fault. Section 4.2 has the fix.')
@@ -364,7 +364,7 @@ callout('Mac users on Chrome',
 doc.add_heading('1.5  Add your team', level=2)
 doc.add_paragraph('Accounts are created in the app, not on the command line.')
 steps([
-    'Sign in as **admin**.',
+    'Sign in with the admin account you chose.',
     'Click the **⋮ Menu** button at the top right.',
     'Choose **Admin panel**.',
     'Open the **Users** section and add each person: a username, a password and a role.',

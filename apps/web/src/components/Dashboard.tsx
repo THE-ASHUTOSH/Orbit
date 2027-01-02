@@ -11,7 +11,8 @@ import { BrowserSocket } from '../lib/socket';
 import { reduce } from '../lib/state';
 import { ChangePassword, Devices } from './Account';
 import { Overview } from './Overview';
-import { Avatar, EASE, Icon, Mark, SureButton, hiddenFrom, reducedMotion, tabName, when, type IconName } from './ui';
+import { Settings } from './Settings';
+import { Avatar, EASE, Head, Icon, Mark, SureButton, hiddenFrom, reducedMotion, tabName, when, type IconName } from './ui';
 
 const PAGES: [id: string, title: string, icon: IconName][] = [
   ['overview', 'Overview', 'home'],
@@ -19,7 +20,8 @@ const PAGES: [id: string, title: string, icon: IconName][] = [
   ['tabs', 'Tabs', 'tabs'],
   ['activity', 'Activity', 'pulse'],
   ['security', 'Security', 'shield'],
-  ['browser', 'Browser', 'gear'],
+  ['browser', 'Browser', 'globe'],
+  ['settings', 'Settings', 'gear'],
 ];
 /** Two seconds apart, so a minute and a half. */
 const SAMPLES = 45;
@@ -173,8 +175,10 @@ export function Dashboard({ self }: { self: SelfUser }) {
             <ActivityLog {...shared} />
           ) : id === 'security' ? (
             <Security {...shared} />
-          ) : (
+          ) : id === 'browser' ? (
             <Browser {...shared} />
+          ) : (
+            <Settings online={online} act={act} />
           )}
         </div>
       </main>
@@ -186,13 +190,6 @@ export function Dashboard({ self }: { self: SelfUser }) {
     </div>
   );
 }
-
-const Head = ({ title, children }: { title: string; children?: ReactNode }) => (
-  <header className="mb-6 flex min-h-10 flex-wrap items-center justify-between gap-3">
-    <h1>{title}</h1>
-    {children}
-  </header>
-);
 
 const cols = (template: string) => ({ '--cols': template }) as React.CSSProperties;
 
@@ -560,6 +557,16 @@ function describe(e: AuditEvent, nameOf: (id: unknown) => string): string {
       return 'removed an extension';
     case 'admin.browser.restart':
       return 'restarted the browser';
+    case 'admin.browser.stop':
+      return 'stopped the browser';
+    case 'admin.browser.start':
+      return 'started the browser';
+    case 'admin.settings.change':
+      return 'changed settings';
+    case 'admin.port.change':
+      return `chose port ${d.port} for the next start`;
+    case 'admin.restart':
+      return 'restarted Orbit';
     default:
       return e.action;
   }
@@ -631,13 +638,28 @@ function Browser({ state, act }: Shared) {
           <span className="text-ink-2">
             {state.status === 'running' && state.startedAt ? `Running since ${when(state.startedAt)}` : `Browser ${state.status}`}
           </span>
-          <SureButton
-            className="bg-elev"
-            ask="Restart for everyone?"
-            onSure={() => void act(api.restartBrowser(), 'Restarting the browser. Tabs come back by themselves')}
-          >
-            Restart
-          </SureButton>
+          {state.status === 'stopped' || state.status === 'crashed' ? (
+            <button className="btn" onClick={() => void act(api.startBrowser(), 'Starting the browser. Tabs come back by themselves')}>
+              Start
+            </button>
+          ) : (
+            <>
+              <SureButton
+                className="bg-elev"
+                ask="Restart for everyone?"
+                onSure={() => void act(api.restartBrowser(), 'Restarting the browser. Tabs come back by themselves')}
+              >
+                Restart
+              </SureButton>
+              <SureButton
+                className="bg-elev"
+                ask="Stop for everyone?"
+                onSure={() => void act(api.stopBrowser(), 'The browser is stopped. Start it here or from the menu')}
+              >
+                Stop
+              </SureButton>
+            </>
+          )}
         </div>
       </Head>
       <div className="two">
