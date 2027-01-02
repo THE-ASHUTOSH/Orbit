@@ -91,17 +91,18 @@ That one command does the whole setup:
 1. starts Docker if it is not already running,
 2. notices there is no `.env` and **creates one** — nothing to write by hand,
 3. **generates a random `SESSION_SECRET`** for you; you never see or choose it,
-4. asks you to **choose an admin password**, twice, to catch typos (8+ chars),
+4. asks you to **choose an admin username and password**, the password twice to catch
+   typos (8+ characters),
 5. fills in the rest with the settings this project actually runs on,
 6. fetches the default extension and **asks whether to install it** — see
    [Extensions](#extensions),
 7. builds, waits until the browser is genuinely healthy, and prints both URLs.
 
 ```
-> no .env yet - creating one
-  choose an admin password (8+ chars):
+  username for the admin account [admin]:
+  password (8+ characters):
   again:
-> wrote .env (chmod 600) - the same settings this project runs on
+> wrote .env - sign in as admin
 > building and starting
   open on this machine:  http://127.0.0.1:3030
   open on the LAN:       http://192.168.1.42:3030
@@ -110,10 +111,13 @@ That one command does the whole setup:
 The first run builds the browser, so give it a few minutes. Later starts take
 seconds.
 
-That admin password is for the user `admin`, and it is the only value you
-choose. Everything else is optional and changeable later — see
+That account is the only thing you choose. Everything else is optional and changeable later — see
 [Settings explained](#6-settings-explained). `./orbit env --template` prints the
 file it would write, if you would rather read it first.
+
+The next time, it asks whether to **carry on** with this Orbit (press Enter) or **start
+new**: an empty one with another admin account. The old one is kept, switched off, and
+it says which file brings it back.
 
 > **Why the admin password matters.** Orbit shares one set of website logins
 > across everyone who uses it, so whoever gets in can see every account it is
@@ -165,7 +169,7 @@ http://192.168.1.42:3030
 
 You do not create accounts from the command line — do it in the app.
 
-1. Sign in as `admin`.
+1. Sign in with the admin account you chose.
 2. Click the **⋮ Menu** button (top right).
 3. Choose **Dashboard**. (Its address is Orbit's address with `/admin` on the end.)
 4. Open **People**, click **Add person**, and give each one a username, a first
@@ -651,6 +655,7 @@ A few more the helper script gives you:
 | `./orbit url` | just the addresses, to paste to your team |
 | `./orbit user <name> [role]` | create an account from the terminal |
 | `./orbit users` | list everyone |
+| ⋮ Menu → Stop the browser | close the shared browser until an admin starts it again; tabs and sign-ins are kept |
 | `./orbit restart` | restart the browser, keeping everyone signed in |
 | `./orbit env` | show the settings in use, with secrets hidden |
 | `./orbit help` | everything else |

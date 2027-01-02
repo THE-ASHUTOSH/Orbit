@@ -1169,6 +1169,25 @@ test('orbit: end to end', async (t) => {
     await server.rt.browser.restart();
     await waitFor('browser back up', () => server.rt.browser.status === 'running', 60_000);
     assert.equal(await probeCount(), 1, 'and it is still there after the restart');
+
+    // Stopped is different: it has to stay down until somebody starts it.
+    const press = (what: string) =>
+      fetch(`${base}/api/admin/browser/${what}`, { method: 'POST', headers: { Cookie: adminCookie } });
+    const tabsBefore = server.rt.tabs.list().map((tb) => tb.tabId).sort();
+    assert.ok(tabsBefore.length > 0);
+    assert.equal((await press('start')).status, 409, 'it is already running');
+    assert.equal((await press('stop')).status, 200);
+    assert.equal(server.rt.browser.status, 'stopped');
+    assert.equal(server.rt.browser.pid, undefined, 'Chromium is gone, not hidden');
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(server.rt.browser.status, 'stopped', 'and nothing brought it back');
+    assert.equal((await press('stop')).status, 409);
+    assert.equal((await press('restart')).status, 409);
+
+    assert.equal((await press('start')).status, 202);
+    await waitFor('browser started again', () => server.rt.browser.status === 'running', 60_000);
+    assert.equal(await probeCount(), 1, 'still signed in');
+    assert.deepEqual(server.rt.tabs.list().map((tb) => tb.tabId).sort(), tabsBefore, 'with the same tabs');
   });
 
   await t.test('health and metrics report real numbers', async () => {

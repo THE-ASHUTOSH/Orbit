@@ -313,6 +313,16 @@ and the last closed tab, so that it can be reopened. The shared history stores
 addresses without saying who went there. Versions before 2027 also logged typed
 addresses (`tab.navigate`); those entries stay in the database, but are never shown.
 
+## Settings changed from the dashboard
+
+Admins can change the settings listed in `apps/server/src/settings.ts`, and nothing
+else: each value is checked, and passwords, secrets, trusted origins and paths are not
+on the list. The port can be chosen there too, but only the person who starts Orbit on
+its computer applies it, and only as a number from 1024 to 65535. They are saved in `/data/settings.env` and win over `.env`, which
+the container cannot see or write. That includes `DEVTOOLS_ENABLED`, so it is a default
+and not a lock: whoever has an admin account can turn DevTools on. The activity log
+records which settings were changed and by whom, not their values.
+
 ## Before exposing this to the Internet
 
 LAN-first is the default and the safe configuration. For Internet mode:

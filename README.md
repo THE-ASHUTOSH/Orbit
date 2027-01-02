@@ -42,6 +42,20 @@ that machine does all the work; everyone else just needs a browser.
 
 ### 1. Start it
 
+**With a double-click, on a computer with nothing installed:** on
+[GitHub](https://github.com/THE-ASHUTOSH/Orbit) choose *Code > Download ZIP*, extract
+it, and open **Start Orbit.cmd** on Windows or **Start Orbit.command** on a Mac. It
+offers to install Docker Desktop if that is missing, asks for an admin username and password,
+starts Orbit and opens it in your browser. On Windows it also puts an Orbit icon on
+the desktop.
+
+The first time, Windows or macOS may warn that the file is from the internet, because
+it is not signed. On Windows choose *More info > Run anyway*; on a Mac allow it under
+*System Settings > Privacy & Security*. A new Windows computer may need one restart
+halfway: start Orbit again afterwards and it carries on.
+
+**From a terminal:**
+
 ```bash
 git clone https://github.com/THE-ASHUTOSH/Orbit.git
 cd Orbit
@@ -51,8 +65,8 @@ cd Orbit
 That is the whole setup. On the first run the script:
 
 1. starts Docker if it is not already running,
-2. writes a `.env` for you — a random `SESSION_SECRET`, an admin password you
-   type in, and the settings this project actually runs on rather than a bare
+2. writes a `.env` for you — a random `SESSION_SECRET`, an admin username
+   and password you type in, and the settings this project actually runs on rather than a bare
    minimum,
 3. builds the image (a few minutes once; later runs are seconds),
 4. waits until the browser inside is genuinely healthy,
@@ -63,10 +77,17 @@ open on this machine:  http://127.0.0.1:3030
 open on the LAN:       http://192.168.1.100:3030
 ```
 
+**Every start after that asks which Orbit you mean.** Press Enter to carry on with the
+one you have, or choose 2 for a new, empty one with its own admin account. If Orbit is
+running, 3 stops it. The old one
+is switched off, not deleted: to go back, replace `.env` with the `.env.old-…` file
+next to it and start again. Each keeps its own data volume until you remove it with
+`docker volume rm`.
+
 ### 2. Open it
 
 Open the LAN address on any device on the same network — laptop, phone, tablet —
-and sign in as `admin` with the password you typed. Everyone can use it at the
+and sign in with the username and password you typed. Everyone can use it at the
 same time, each in their own tabs.
 
 ### 3. Add the people you are sharing with
@@ -83,7 +104,18 @@ ask for control from the toolbar. Its owner can also make it **private**, so nob
 else sees it at all.
 
 Or do it in the app: admins have a **dashboard** at `/admin` for people, tabs,
-activity, signed-in devices, extensions and restarting the browser.
+activity, signed-in devices, extensions, settings and restarting.
+
+### Addresses, port, and stopping
+
+**Dashboard > Settings** lists the addresses for this computer and for your network, and
+lets you choose another port. Docker owns the port, so it changes the next time you start
+Orbit on its computer, with the icon or `./orbit up`.
+
+Admins can **stop the browser** from the ⋮ menu or **Dashboard > Browser**. It closes
+properly and stays closed until an admin starts it again; Orbit's own page keeps working,
+so that can be done from any device. To stop everything, open the Orbit icon and choose 3,
+or run `./orbit down`.
 
 ### That is it
 

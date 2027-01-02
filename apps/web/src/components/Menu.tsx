@@ -47,6 +47,10 @@ interface Props {
   onNewTab: (isPrivate: boolean) => void;
   onDuplicateTab: () => void;
   onLogout: () => void;
+  /** Whether the shared browser is stopped, and how an admin changes that. */
+  stopped: boolean;
+  onStop: () => void;
+  onStart: () => void;
 }
 
 export function Menu({
@@ -81,8 +85,13 @@ export function Menu({
   onNewTab,
   onDuplicateTab,
   onLogout,
+  stopped,
+  onStop,
+  onStart,
 }: Props) {
   const [open, setOpen] = useState(false);
+  const [sure, setSure] = useState(false);
+  useEffect(() => setSure(false), [open]);
   const box = useRef<HTMLDivElement>(null);
 
   // Close on an outside click or Escape, the way every other menu behaves.
@@ -176,6 +185,12 @@ export function Menu({
               <Icon name="home" />
               Dashboard
             </a>
+          )}
+          {isAdmin && (
+            // Two clicks, because it stops the browser for everybody.
+            <Item icon="power" onClick={stopped ? run(onStart) : sure ? run(onStop) : () => setSure(true)}>
+              {stopped ? 'Start the browser' : sure ? 'Stop it for everyone?' : 'Stop the browser'}
+            </Item>
           )}
           <Item icon="out" onClick={run(onLogout)}>
             Sign out

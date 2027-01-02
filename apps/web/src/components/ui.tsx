@@ -36,6 +36,7 @@ const ICONS = {
   eye: 'M3 12c2.5-4.5 5.5-6 9-6s6.5 1.5 9 6c-2.5 4.5-5.5 6-9 6s-6.5-1.5-9-6M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5',
   key: 'M8 10a4 4 0 1 0 0 8 4 4 0 0 0 0-8M11 11l8-7M16 6.5l3 3',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.5 1.5M16.9 16.9l1.5 1.5M5.6 18.4l1.5-1.5M16.9 7.1l1.5-1.5',
+  power: 'M12 4v8M7 6.8a7.5 7.5 0 1 0 10 0',
   out: 'M10 4H5v16h5M14 8l4 4-4 4M18 12H9',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   code: 'M8 7l-5 5 5 5M16 7l5 5-5 5',
@@ -56,6 +57,13 @@ export const Mark = () => (
     </svg>
     <span className="word">Orbit</span>
   </span>
+);
+
+export const Head = ({ title, children }: { title: string; children?: ReactNode }) => (
+  <header className="mb-6 flex min-h-10 flex-wrap items-center justify-between gap-3">
+    <h1>{title}</h1>
+    {children}
+  </header>
 );
 
 /** Custom properties, which React's own style type does not know about. */

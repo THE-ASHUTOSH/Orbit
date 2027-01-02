@@ -15,7 +15,7 @@ import {
   type TabInfo,
   type TabPermission,
 } from "@orbit/protocol";
-import { api, type Bookmark, type SelfUser } from "./lib/api";
+import { api, explain, type Bookmark, type SelfUser } from "./lib/api";
 import {
   BrowserSocket,
   type ConnectionStatus,
@@ -328,7 +328,9 @@ function Workspace({ self }: { self: SelfUser }) {
           setCursors((c) => ({ ...c, [msg.tabId]: msg.cursors }));
           break;
         case "browser.status":
-          if (msg.status !== "running") {
+          if (msg.status === "stopped") {
+            setToast(null); // The page says so, for as long as it lasts.
+          } else if (msg.status !== "running") {
             setToast(msg.message ?? `Browser ${msg.status}…`);
           } else {
             setToast(null);
@@ -528,6 +530,9 @@ function Workspace({ self }: { self: SelfUser }) {
 
   // --- actions -------------------------------------------------------------
 
+  const down = state?.status === "stopped" || state?.status === "crashed";
+  const startBrowser = () =>
+    void api.startBrowser().catch((err) => setToast(explain(err)));
   const logout = () => void api.logout().then(signedOut, signedOut);
 
   const selectTab = (tabId: string) => {
@@ -907,12 +912,25 @@ function Workspace({ self }: { self: SelfUser }) {
               })
             }
             onLogout={logout}
+            stopped={down}
+            onStop={() => void api.stopBrowser().catch((err) => setToast(explain(err)))}
+            onStart={startBrowser}
           />
         }
       />
 
       <main ref={stageRef} className="stage">
-        {activeTab ? (
+        {down ? (
+          <Splash message="The browser is stopped. Your tabs come back when it starts again.">
+            {role === "admin" ? (
+              <button className="btn" onClick={startBrowser}>
+                Start the browser
+              </button>
+            ) : (
+              "An admin can start it."
+            )}
+          </Splash>
+        ) : activeTab ? (
           <Viewport
             socket={socket}
             tab={activeTab}
@@ -1192,8 +1210,15 @@ function FileChooser({
   );
 }
 
-const Splash = ({ message }: { message: string }) => (
-  <div className="flex h-full items-center justify-center text-ink-2">
+const Splash = ({
+  message,
+  children,
+}: {
+  message: string;
+  children?: React.ReactNode;
+}) => (
+  <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center text-ink-2">
     {message}
+    {children}
   </div>
 );

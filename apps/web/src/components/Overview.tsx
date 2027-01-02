@@ -285,7 +285,7 @@ function Needs({ state, activity }: { state: BrowserState; activity: Activity | 
   if (state.status !== 'running')
     items.push({
       title: `The browser is ${state.status}`,
-      note: 'It normally comes back by itself',
+      note: /stopped|crashed/.test(state.status) ? 'It stays that way until an admin starts it' : 'It normally comes back by itself',
       href: '#browser',
       link: 'Open Browser',
     });

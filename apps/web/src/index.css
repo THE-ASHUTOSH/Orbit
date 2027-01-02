@@ -220,6 +220,46 @@ body {
   .field:disabled {
     opacity: 0.6;
   }
+  .switch {
+    appearance: none;
+    flex: none;
+    width: 44px;
+    height: 26px;
+    padding: 3px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--ink) 48%, var(--sheet));
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .switch::before {
+    content: '';
+    display: block;
+    width: 20px;
+    height: 20px;
+    border-radius: 99px;
+    background: var(--sheet);
+    transition: transform 0.18s;
+  }
+  .switch:checked {
+    background: var(--ink);
+  }
+  .switch:checked::before {
+    transform: translateX(18px);
+  }
+  .save-bar {
+    position: sticky;
+    /* Over the padding at the end of .dash-main, or the page shows below it. */
+    bottom: -40px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 68px;
+    margin-top: 16px;
+    padding: 12px 0;
+    border-top: 1.5px solid var(--line);
+    background: var(--sheet);
+    font-weight: 600;
+  }
   .avatar {
     display: grid;
     place-items: center;

@@ -9,7 +9,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -21,6 +21,8 @@ Object.assign(process.env, {
   SESSION_SECRET: 'routes-test-secret',
   // Lets one test client pretend to be several addresses.
   TRUST_PROXY: 'true',
+  // As docker-compose.yml says it; the server itself listens on another one.
+  ORBIT_PUBLISHED_PORT: '4040',
 });
 
 const { openInMemoryForTests, audit, createUser, createSession, recentAudit } = await import('../db.js');
@@ -223,6 +225,45 @@ test('guessing one account from many addresses is slowed, without locking its ow
     200,
     'other accounts are not affected',
   );
+});
+
+test('settings: an admin can change them, and the log says which, not to what', async () => {
+  const cookie = cookieFor(admin.id);
+  const bad = await call('PUT', '/api/admin/settings', { cookie, body: { MAX_TABS: '0' } });
+  assert.equal(bad.status, 400);
+  assert.match(((await bad.json()) as { error: string }).error, /1 to/);
+  assert.equal((await call('PUT', '/api/admin/settings', { cookie, body: { MAX_TABS: 5 } })).status, 400);
+  const ok = await call('PUT', '/api/admin/settings', { cookie, body: { HOME_URL: 'https://example.com/diary' } });
+  assert.equal(ok.status, 200);
+  const { settings, canRestart } = (await ok.json()) as { settings: { key: string; value: string }[]; canRestart: boolean };
+  assert.equal(settings.find((s) => s.key === 'HOME_URL')!.value, 'https://example.com/diary');
+  const logged = recentAudit().find((e) => e.action === 'admin.settings.change')!;
+  assert.match(logged.detail!, /HOME_URL/);
+  assert.doesNotMatch(logged.detail!, /example/);
+  // Nothing starts this process again, so it must not stop itself.
+  assert.equal(canRestart, false);
+  assert.equal((await call('POST', '/api/admin/restart', { cookie })).status, 409);
+});
+
+test('addresses: the network one comes from the starter, and a new port waits for it', async () => {
+  const cookie = cookieFor(admin.id);
+  const get = async () => {
+    const body = (await (await call('GET', '/api/admin/settings', { cookie })).json()) as { addresses: Record<string, unknown> };
+    return body.addresses;
+  };
+  const move = (port: unknown) => call('PUT', '/api/admin/port', { cookie, body: { port } });
+  assert.deepEqual(await get(), { port: 4040, nextPort: 4040, lan: null, canChangePort: true });
+  writeFileSync(path.join(dataDir, 'lan-address'), '192.168.1.42\n');
+  for (const bad of [80, 70000, 5050.5, 'abc', null, 6000]) {
+    const res = await move(bad);
+    assert.equal(res.status, 400, String(bad));
+    assert.match(((await res.json()) as { error: string }).error, /\s/);
+  }
+  assert.equal((await move(5050)).status, 200);
+  assert.equal(readFileSync(path.join(dataDir, 'next-port'), 'utf8'), '5050\n');
+  assert.deepEqual(await get(), { port: 4040, nextPort: 5050, lan: '192.168.1.42', canChangePort: true });
+  assert.equal((await move(4040)).status, 200);
+  assert.equal((await get()).nextPort, 4040, 'choosing the current one takes it back');
 });
 
 test('the log says that a page was bookmarked, not which', async () => {

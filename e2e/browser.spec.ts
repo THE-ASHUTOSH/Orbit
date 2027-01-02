@@ -954,6 +954,63 @@ test.describe('orbit UI', () => {
     });
   });
 
+  test('settings are saved from the dashboard, and refused when they make no sense', async ({ page }) => {
+    await signIn(page);
+    await page.goto('/admin#settings');
+    const upload = page.getByLabel('Largest upload');
+    const original = await upload.inputValue();
+    await upload.fill('0');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('alert')).toContainText('Largest upload: use a whole number from 1');
+    await upload.fill(original);
+    await expect(page.getByText('not saved')).toHaveCount(0);
+
+    await upload.fill('77');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText(/^Saved\. .* working after a restart/)).toBeVisible();
+    await page.reload();
+    await expect(upload).toHaveValue('77');
+
+    await page.getByRole('button', { name: 'Use the original for Largest upload' }).click();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(upload).toHaveValue(original);
+    await expect(page.getByText(/working after a restart/)).toHaveCount(0);
+  });
+
+  test('the dashboard lists the addresses, and a new port waits for the next start', async ({ page }) => {
+    await signIn(page);
+    await page.goto('/admin#settings');
+    const port = page.getByLabel('Port', { exact: true });
+    await expect(page.getByRole('link', { name: /^http:\/\/127\.0\.0\.1:\d+$/ }).first()).toBeVisible();
+    const known = await page.evaluate(async () => (await (await fetch('/api/admin/settings')).json()).addresses.canChangePort);
+    test.skip(!known, 'only Docker publishes a port');
+    const now = await port.inputValue();
+    await port.fill('6000');
+    await page.getByRole('button', { name: 'Change port' }).click();
+    await expect(page.getByRole('alert')).toContainText('Browsers refuse');
+    await port.fill('45454');
+    await page.getByRole('button', { name: 'Change port' }).click();
+    await expect(page.getByText('Orbit moves to port 45454')).toBeVisible();
+    await page.getByRole('button', { name: `Keep ${now}` }).click();
+    await expect(page.getByText('Orbit moves to port')).toHaveCount(0);
+    await expect(port).toHaveValue(now);
+  });
+
+  test('an admin stops the browser from the menu and starts it again', async ({ page }) => {
+    await signIn(page);
+    await expect(page.locator('canvas').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Stop the browser' }).click();
+    await page.getByRole('menuitem', { name: 'Stop it for everyone?' }).click();
+    await expect(page.getByText('The browser is stopped.')).toBeVisible();
+    await page.reload();
+    await expect(page.getByText('The browser is stopped.')).toBeVisible();
+    await page.getByRole('button', { name: 'Start the browser' }).click();
+    await expect(page.getByText('The browser is stopped.')).toHaveCount(0);
+    await expect.poll(async () => (await page.request.get('/api/health')).status(), { timeout: 30_000 }).toBe(200);
+    await expect(page.locator('canvas').first()).toBeVisible();
+  });
+
   test('the dashboard adds, changes, pauses and removes people', async ({ page }) => {
     await signIn(page);
     const name = `person-${Date.now()}`;
@@ -994,6 +1051,7 @@ test.describe('orbit UI', () => {
       ['Activity', 'Activity'],
       ['Security', 'Security'],
       ['Browser', 'Browser'],
+      ['Settings', 'Settings'],
     ] as const) {
       await page.getByRole('link', { name: link, exact: true }).click();
       await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
