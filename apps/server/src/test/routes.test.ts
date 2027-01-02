@@ -225,6 +225,14 @@ test('guessing one account from many addresses is slowed, without locking its ow
   );
 });
 
+test('the log says that a page was bookmarked, not which', async () => {
+  const res = await call('POST', '/api/bookmarks', { cookie: cookieFor(user.id), body: { url: 'https://example.com/diary', title: 'Diary' } });
+  assert.ok(res.ok);
+  const added = recentAudit().find((e) => e.action === 'bookmark.add')!;
+  assert.equal(added.user_id, user.id);
+  assert.doesNotMatch(added.detail ?? '', /example/);
+});
+
 test('a very long address leaves a log entry that can still be read', () => {
   audit('tab.create', { userId: user.id, detail: { url: `https://example.com/${'x'.repeat(5000)}`, private: false } });
   const { detail } = recentAudit(1, 'tabs')[0]!;

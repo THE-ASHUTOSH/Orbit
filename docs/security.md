@@ -304,11 +304,14 @@ redacted by key name. Cookie *values* are never returned by any endpoint - the
 admin view shows per-domain counts only. Failed logins log the attempted username
 and IP; successful ones log the user id.
 
-Audit table: logins (including failures), logouts, tab create/close/navigate,
+Audit table: logins (including failures), logouts, tab create/close,
 permission grants and revocations, user management, browser restarts, cookie
 clears, uploads. Input events are deliberately not audited - thousands of rows a
-second with no forensic value. Addresses typed into ordinary tabs are stored
-(`tab.navigate`), but the dashboard does not show them.
+second with no forensic value. No page address is stored with
+a person's name, except a bookmark they chose to share, the tabs that are open now,
+and the last closed tab, so that it can be reopened. The shared history stores
+addresses without saying who went there. Versions before 2027 also logged typed
+addresses (`tab.navigate`); those entries stay in the database, but are never shown.
 
 ## Before exposing this to the Internet
 

@@ -360,7 +360,20 @@ export const updateTabTarget = (tabId: string, targetId: string | null) =>
 export const renameTab = (tabId: string, label: string | null) =>
   void db.prepare('UPDATE tabs SET label = ? WHERE id = ?').run(label, tabId);
 
+/**
+ * A closed tab's address is kept for one thing, reopening it, and only the last
+ * one can be reopened: of everybody's ordinary tabs, or of one person's private
+ * ones. So the tab that was last until now forgets where it was. Otherwise this
+ * table would be a list of who visited what.
+ */
 export const markTabClosed = (tabId: string) => {
+  const tab = getTabRow(tabId);
+  if (tab?.url)
+    db.prepare(
+      `UPDATE tabs SET url = '', title = '', label = NULL WHERE id =
+         (SELECT id FROM tabs WHERE closed_at IS NOT NULL AND url != '' AND id != ? AND private = ?
+            AND (private = 0 OR created_by = ?) ORDER BY closed_at DESC LIMIT 1)`,
+    ).run(tabId, tab.private, tab.created_by);
   db.prepare('UPDATE tabs SET closed_at = ? WHERE id = ?').run(Date.now(), tabId);
   db.prepare('DELETE FROM tab_users WHERE tab_id = ?').run(tabId);
 };
@@ -560,7 +573,8 @@ export const lastClosedTab = (userId: string) =>
 /**
  * Deliberately coarse: logins, tab lifecycle, admin actions and permission
  * changes. Input events are never audited to the database - that would be
- * thousands of writes a second for no forensic value.
+ * thousands of writes a second for no forensic value. Nor is any address of a page:
+ * this says who did what, not where they went.
  */
 export function audit(action: string, ctx: { userId?: string | null; tabId?: string | null; detail?: unknown } = {}): void {
   try {
@@ -606,7 +620,7 @@ export type AuditKind = keyof typeof AUDIT_KINDS;
 /**
  * Newest first, without the two things that would bury the rest: opening and
  * closing a window, which every refresh does and the timeline already shows, and
- * the addresses people type, which are theirs and not something to browse.
+ * the addresses people typed, which older versions saved here.
  */
 export function recentAudit(limit = 100, kind?: AuditKind): AuditRow[] {
   const patterns = kind ? AUDIT_KINDS[kind] : ['%'];

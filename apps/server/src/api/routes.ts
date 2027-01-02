@@ -504,7 +504,7 @@ export function buildApp(rt: Runtime, hub: () => Hub): Express {
     const url = normalizeUrl(parsed.data.url);
     if (!url) return res.status(400).json({ error: 'navigation_blocked' });
     const bookmark = addBookmark(url, parsed.data.title ?? '', req.user!.id);
-    audit('bookmark.add', { userId: req.user!.id, detail: { url } });
+    audit('bookmark.add', { userId: req.user!.id });
     res.status(201).json({ bookmark });
   });
 

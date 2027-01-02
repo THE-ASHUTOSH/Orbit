@@ -13,6 +13,7 @@ import http from 'node:http';
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { WebSocket } from 'ws';
 import type { ServerMessage, TabInfo } from '@orbit/protocol';
 
@@ -1230,6 +1231,13 @@ test('orbit: end to end', async (t) => {
     await watcher.waitForMessage('server.shutdown');
     await shutdownPromise;
     assert.equal(server.rt.browser.status, 'stopped');
+
+    // Everything above opened, typed, clicked and closed its way through a lot of pages.
+    const log = new DatabaseSync(path.join(dataDir, 'app.db'), { readOnly: true });
+    const rows = log.prepare('SELECT action, detail FROM audit_events').all() as { action: string; detail: string | null }[];
+    log.close();
+    assert.ok(rows.some((r) => r.action === 'tab.create'));
+    assert.deepEqual(rows.filter((r) => /https?:|page\?id/.test(r.detail ?? '') || r.action === 'tab.navigate'), []);
     carol.close();
     bob.close();
   });
