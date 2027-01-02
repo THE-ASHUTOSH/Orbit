@@ -98,7 +98,11 @@ make_zip() {
   return 1
 }
 
-pretty() { if command -v python3 >/dev/null 2>&1; then python3 -m json.tool 2>/dev/null || cat; else cat; fi; }
+# On a Mac without Apple's developer tools, python3 only opens their installer.
+have_python() {
+  command -v python3 >/dev/null 2>&1 && { [ "$(uname -s)" != Darwin ] || xcode-select -p >/dev/null 2>&1; }
+}
+pretty() { if have_python; then python3 -m json.tool 2>/dev/null || cat; else cat; fi; }
 
 # Start the Docker engine if it is not already up.
 #
@@ -151,7 +155,7 @@ env_template() {
 # Orbit configuration, written by ./orbit up. The same settings this project runs
 # on; .env.example documents what each one costs and how to trade it down.
 SESSION_SECRET=${1}
-ADMIN_USERNAME=admin
+ADMIN_USERNAME=${4}
 ADMIN_PASSWORD='${2}'
 LOG_LEVEL=info
 
@@ -170,7 +174,7 @@ DEVICE_SCALE_FACTOR=1
 
 # Container ceilings. 20 tabs and 40 viewers peaked at 4.2GB of this.
 MEMORY_LIMIT=6g
-CPU_LIMIT=6.0
+CPU_LIMIT=${3}
 
 HOME_URL=https://www.google.com
 
@@ -188,22 +192,87 @@ DEVTOOLS_ENABLED=true
 TEMPLATE
 }
 
-# Create .env on first run: a random signing secret, and an admin password the
-# operator types rather than one baked into a file in git history.
+interactive() { [ -t 0 ]; }
+
+# Asks until the answers can be used. Sets NEW_USER and NEW_PW.
+ask_account() {
+  local again
+  while :; do
+    read -rp "  username for the admin account [admin]: " NEW_USER || die "no username given"
+    NEW_USER="${NEW_USER:-admin}"
+    # The same rule as for people added in the dashboard.
+    [[ "$NEW_USER" =~ ^[A-Za-z0-9_.-]{2,64}$ ]] && break
+    warn "use 2 to 64 letters, numbers, dots, dashes or underscores"
+  done
+  while :; do
+    read -rsp "  password (8+ characters): " NEW_PW || die "no password given"; echo
+    read -rsp "  again: " again || die "no password given"; echo
+    if [ "$NEW_PW" != "$again" ]; then warn "those two were different"
+    elif [ "${#NEW_PW}" -lt 8 ]; then warn "use at least 8 characters"
+    else
+      # .env has no way to write one that bash and docker compose both understand.
+      case "$NEW_PW" in *\'*) warn "the first password cannot contain a single quote (')" ;; *) break ;; esac
+    fi
+  done
+}
+
+# Decide which Orbit this start is about, and write .env for it if that is needed.
+#
+# One that is already here is never overwritten: starting new gives the new one its
+# own data volume, and keeps the old .env beside it.
 ensure_env() {
-  [ -f .env ] && return 0
-  info "no .env yet - creating one"
+  local data="" new=1 on="" stamp cpus
+  docker volume inspect "$DATA_VOLUME" >/dev/null 2>&1 && data=1
+  if [ -f .env ] || [ -n "$data" ]; then
+    new=""
+    if interactive; then
+      echo
+      echo "  Orbit has been set up here before${ADMIN_USERNAME:+ (admin account: $ADMIN_USERNAME)}."
+      echo "    1  Carry on with it: same accounts, tabs and website logins"
+      echo "    2  Start new: empty, with a new admin account. The old one is kept, switched off"
+      [ -z "$(docker ps -q -f 'name=^orbit$' 2>/dev/null)" ] || on=1
+      [ -z "$on" ] || echo "    3  Stop it: it is running now. Everything is kept for the next start"
+      local answer
+      while :; do
+        read -rp "  Type a number [1]: " answer || die "no answer given"
+        case "$answer:$on" in
+          :*|1:*) break ;;
+          2:*) new=1; break ;;
+          3:1) cmd_down; info "Orbit is stopped - start it again with: ./orbit up"; exit 0 ;;
+        esac
+      done
+    fi
+  fi
+  [ -z "$new" ] && [ -f .env ] && return 0
+
   command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate SESSION_SECRET"
-  local pw pw2
-  read -rsp "  choose an admin password (8+ chars): " pw; echo
-  read -rsp "  again: " pw2; echo
-  [ "$pw" = "$pw2" ] || die "passwords did not match"
-  [ "${#pw}" -ge 8 ] || die "password must be at least 8 characters"
-  # .env has no way to write one that bash and docker compose both understand.
-  case "$pw" in *\'*) die "the first password cannot contain a single quote (')" ;; esac
-  env_template "$(openssl rand -hex 32)" "$pw" > .env
-  chmod 600 .env
-  info "wrote .env (chmod 600) - the same settings this project runs on"
+  if [ -n "$new" ]; then
+    ask_account
+  else
+    info "its settings file is missing, so its admin account is needed once more"
+    read -rp "  username: " NEW_USER || die "no username given"
+    read -rsp "  password: " NEW_PW || die "no password given"; echo
+  fi
+
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  if [ -f .env ]; then
+    mv .env ".env.old-$stamp"
+    # What belongs to this computer, such as the port, stays as it was.
+    ( umask 077
+      grep -vE '^[[:space:]]*(export[[:space:]]+)?(SESSION_SECRET|ADMIN_USERNAME|ADMIN_PASSWORD|DATA_VOLUME)=' ".env.old-$stamp" > .env || true
+      printf "SESSION_SECRET=%s\nADMIN_USERNAME=%s\nADMIN_PASSWORD='%s'\n" "$(openssl rand -hex 32)" "$NEW_USER" "$NEW_PW" >> .env )
+    info "to go back to the old one: put .env.old-$stamp back as .env, then ./orbit up"
+  else
+    # Docker refuses to start a container that may use more CPUs than there are.
+    cpus="$(docker info --format '{{.NCPU}}' 2>/dev/null)" || cpus=6
+    [ "${cpus:-6}" -lt 6 ] 2>/dev/null || cpus=6
+    ( umask 077; env_template "$(openssl rand -hex 32)" "$NEW_PW" "$cpus" "$NEW_USER" > .env )
+  fi
+  [ -z "$new" ] || [ -z "$data" ] || DATA_VOLUME="orbit-data-$stamp"
+  [ "$DATA_VOLUME" = orbit-data ] || echo "DATA_VOLUME=$DATA_VOLUME" >> .env
+  # Over the old values, which docker compose would otherwise prefer to the file.
+  load_dotenv
+  info "wrote .env - sign in as $NEW_USER"
 }
 
 load_env() {
@@ -397,12 +466,55 @@ ext_installed() {
   curl -s -m 5 "${LOCAL}/api/admin/extensions" -H "Cookie: $2" 2>/dev/null | grep -q "\"${1}\""
 }
 
+# The port chosen in the dashboard, if one is waiting. Orbit cannot move by itself:
+# Docker publishes the port, from outside the container.
+next_port() {
+  docker image inspect orbit:latest >/dev/null 2>&1 && docker volume inspect "$DATA_VOLUME" >/dev/null 2>&1 || return 0
+  local port
+  # Git Bash would turn /data into a Windows path.
+  port="$(MSYS_NO_PATHCONV=1 docker run --rm --network none -v "$DATA_VOLUME:/data:ro" --entrypoint cat \
+    orbit:latest /data/next-port 2>/dev/null)" || return 0
+  [[ "$port" =~ ^[0-9]{4,5}$ ]] && printf '%s' "$port" || true
+}
+
+in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+use_port() {
+  local rest; rest="$(grep -vE '^[[:space:]]*(export[[:space:]]+)?APP_PORT=' .env || true)"
+  printf '%s\nAPP_PORT=%s\n' "$rest" "$1" > .env
+  export APP_PORT="$1"
+  PORT="$1"
+  LOCAL="http://127.0.0.1:$1"
+}
+
+# What the dashboard shows as the network address, and the chosen port is dealt with.
+tell_addresses() {
+  MSYS_NO_PATHCONV=1 docker exec orbit sh -c "echo '$(lan_ip)' > /data/lan-address; rm -f /data/next-port" || true
+}
+
 cmd_up() {
   ensure_env
+  local was="$PORT" next; next="$(next_port)"
+  if [ -n "$next" ] && [ "$next" != "$was" ]; then
+    if in_use "$next"; then
+      warn "port $next, chosen in the dashboard, is used by another program - staying on $was"
+    else
+      info "moving to port $next, as chosen in the dashboard - everyone needs the new address"
+      use_port "$next"
+    fi
+  fi
   info "building and starting"
-  docker compose up -d --build
+  docker compose up -d --build || {
+    [ "$PORT" != "$was" ] || exit 1
+    warn "could not start on port $PORT - going back to $was"
+    use_port "$was"
+    docker compose up -d --no-build
+  }
+  # Already up, but an admin stopped the browser in it: starting Orbit means that too.
+  ! curl -s -m 3 "${LOCAL}/api/health" | grep -q '"stopped"' || docker compose restart
   info "waiting for the browser to come up"
   if wait_healthy; then
+    tell_addresses
     sync_default_extensions
     # Extensions are read at launch, so a fresh install needs one restart to
     # take effect. Only when something changed - otherwise every `up` would
@@ -638,7 +750,7 @@ cmd_env() {
     sed -E 's/^(SESSION_SECRET|ADMIN_PASSWORD)=.*/\1=<hidden>/' .env
     return 0
   fi
-  env_template "<generated: openssl rand -hex 32>" "<the password you type>"
+  env_template "<generated: openssl rand -hex 32>" "<the password you type>" 6 "<the username you type>"
 }
 
 cmd_stress() {
@@ -726,7 +838,8 @@ Default extensions
 Include real network transit in the benchmark by pointing it at the LAN address:
   BASE_URL=http://<lan-ip>:3030 ./orbit bench
 
-First run creates .env with a random SESSION_SECRET and an admin password you type.
+First run creates .env with a random SESSION_SECRET and an admin account you choose.
+After that, up asks whether to carry on with the same Orbit or start a new one.
 USAGE
 }
 
